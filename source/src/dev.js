@@ -58,7 +58,14 @@
       walk = grounded = 0; return Array.from(p);
     },
     action: () => fishing.action(),
+    cancel: () => fishing.cancel(),
     state: () => ({ state: fishing.state, eligible: fishing.eligible, selected: fishing.selected, progress: fishing.progress, snapshot: { ...fishingSnapshot }, menu }),
-    population: () => ({ rows: Wd.groupers.length / 16, adult: Wd.groupers[8], catchable: Array.from({ length: 12 }, (_, i) => Wd.groupers[(i + 1) * 16 + 8]) }),
+    population: () => ({
+      rows: Wd.groupers.length / 16,
+      adult: Wd.groupers[8] === 0 ? 1 : 0,
+      juvenile: Array.from({ length: 12 }, (_, i) => Wd.groupers[(i + 1) * 16 + 8] === 1).filter(Boolean).length,
+      catchable: Array.from({ length: 12 }, (_, i) => Wd.groupers[(i + 1) * 16 + 8]),
+      scales: Array.from({ length: Wd.groupers.length / 16 }, (_, i) => Wd.groupers[i * 16 + 6]),
+    }),
   };
 }

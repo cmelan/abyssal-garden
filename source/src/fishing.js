@@ -37,7 +37,6 @@ const fishing = (() => {
     api.selected = -1;
   };
   const cancel = () => {
-    if (api.state === 'REELING') return false;
     release();
     setState('READY');
     return true;
