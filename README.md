@@ -43,7 +43,7 @@ Nothing to install, and it works offline. It needs a browser with **WebGPU**. If
 | Rise while swimming / jump on land | `Space` |
 | Cast / hook a small grouper from shore | `R` or primary click |
 | Move faster | Hold `Shift` |
-| Jump to a viewpoint | `1` to `6` underwater, `7` on the island |
+| Jump to a viewpoint | `1` to `6` underwater, `7` on the volcanic island, `8` on the tropical atoll |
 | Menu | `Esc` releases the mouse and opens the menu with the list of controls; **Resume** takes you back |
 | Sound on / off | `M` (sound starts when you dive in) |
 | Performance stats | `H` |
