@@ -372,6 +372,27 @@ function makeWorld(D, T, flyPts, POSES) {
   const mantas = [];
   for (const m of [[1, -28, 3.5, 14, 3.012, 0.085, 3.6, 0.1], [49, -31, 24.5, 5, 0.029, -0.08, 3.7, 0.4], [0, -14, -80, 34, 0.3, 0.06, 5.2, 0.7], [-50, -18, 20, 26, 5, -0.075, 3.8, 0.55], [10, -16, 86, 26, 2.2, 0.07, 4.4, 0.85], [20, -11, -20, 46, 4.2, -0.045, 5.6, 0.25]]) mantas.push(...m);
 
+  // One adult and three pods of four juveniles. Base paths are projected down
+  // from the island skirt at load time so the full route clears both heightfields.
+  const groupers = [];
+  const addGrouper = (x, z, radius, speed, scale, phase, catchable) => {
+    let floor = -1e3;
+    for (let k = 0; k < 64; k++) {
+      const a = k / 64 * TAU, px = x + cos(a) * radius, pz = z + sin(a) * radius * .62;
+      let f = islandHeight(px, pz), rock = floorsAt(px, pz);
+      if (rock.length) f = max(f, rock[rock.length - 2]);
+      floor = max(floor, f);
+    }
+    const y = min(-1.05 - scale * .55, floor + .75 + scale * .7);
+    const safeY = floor > -1.2 - scale * .75 ? floor - .75 - scale * .7 : y;
+    groupers.push(x, safeY, z, radius, fract(phase * .6180339 + groupers.length * .173), speed, scale, phase, catchable, 0, 0, groupers.length / 16, 0, 0, 0, 0);
+  };
+  addGrouper(IX - 39, IZ + 5, 5.5, .075, 1, .13, 0);
+  for (let pod = 0; pod < 3; pod++) {
+    const x = IX + [-39, 39, 4][pod], z = IZ + [-18, 11, -40][pod];
+    for (let k = 0; k < 4; k++) addGrouper(x + (k - 1.5) * 1.7, z + sin(k * 2.1) * 1.4, 3.2 + k * .35, .15 + k * .009, .22 + k * .025, pod * .29 + k * .18, 1);
+  }
+
   // --- drifting particles
   const snow = new Float32Array(9000 * 4);
   for (let i = 0; i < snow.length; i++) snow[i] = rnd();
@@ -387,9 +408,19 @@ function makeWorld(D, T, flyPts, POSES) {
     for (let c = 0; c < nCells; c++) { const a = L[c]; for (let i = 0; i < a.length; i += 12) { for (let j = 0; j < 12; j++) data[k++] = a[i + j]; lo[c] = min(lo[c], a[i + 1] - 3); hi[c] = max(hi[c], a[i + 1] + 3); } }
     return { data, n, start, lo, hi };
   };
-  return { gy, glints: new Float32Array(glints), chunks: chunks.map(packC), props: props.map(packC), big: pack(big), bigF: pack(big, 2, 1.5), small: pack(small), solids: { data: new Float32Array(sol.data), ranges: sol.ranges }, bubbles: new Float32Array(bubbles), volD, gm, fish: new Float32Array(fish), mantas: new Float32Array(mantas), snow };
+  return { gy, glints: new Float32Array(glints), chunks: chunks.map(packC), props: props.map(packC), big: pack(big), bigF: pack(big, 2, 1.5), small: pack(small), solids: { data: new Float32Array(sol.data), ranges: sol.ranges }, bubbles: new Float32Array(bubbles), volD, gm, fish: new Float32Array(fish), mantas: new Float32Array(mantas), groupers: new Float32Array(groupers), snow };
 }
 const fract = (x) => x - floor(x);
+
+function grouperWorldPosition(index, time, out, outOffset = 0) {
+  const g = Wd.groupers, i = index * 16, a = time * g[i + 5] + g[i + 7] * TAU + g[i + 4];
+  let x = g[i] + cos(a) * g[i + 3], y = g[i + 1] + sin(a * 2 + g[i + 4] * TAU) * .18 * g[i + 6], z = g[i + 2] + sin(a) * g[i + 3] * .62;
+  if (g[i + 9] > .5) {
+    const p = min(1, g[i + 10]), p2 = p * p * (3 - 2 * p);
+    x = mix(x, g[i + 12], p2); y = mix(y, g[i + 13], p2); z = mix(z, g[i + 14], p2);
+  }
+  out[outOffset] = x; out[outOffset + 1] = y; out[outOffset + 2] = z;
+}
 
 // ---------------------------------------------------------------- procedural meshes
 function meshChunk(sd, sub = 2, det = sub > 2) {
@@ -553,5 +584,33 @@ function meshFish() {
   for (let i = 0; i < 4; i++) for (let k = 0; k < 6; k++) { const k2 = (k + 1) % 6; m.quad(rings[i][k], rings[i + 1][k], rings[i + 1][k2], rings[i][k2]); }
   const a = m.v(-0.33, 0, 0), b = m.v(-0.56, 0.2, 0), c = m.v(-0.47, 0, 0), d = m.v(-0.56, -0.2, 0);
   m.tri(a, b, c); m.tri(a, c, d);
+  return m;
+}
+
+function meshGrouper() {
+  const m = new Mesh();
+  const X = [.98, .82, .52, .12, -.3, -.65, -.79], H = [.07, .25, .4, .43, .32, .17, .075], Wd = [.055, .18, .255, .28, .2, .11, .045], rings = [];
+  for (let i = 0; i < X.length; i++) {
+    const ring = [], seg = 10;
+    for (let k = 0; k < seg; k++) {
+      const a = k / seg * TAU, c = cos(a), s = sin(a);
+      ring.push(m.v(X[i], H[i] * s, Wd[i] * c, .75 + .25 * s));
+    }
+    rings.push(ring);
+  }
+  for (let i = 0; i < rings.length - 1; i++) for (let k = 0; k < 10; k++) {
+    const k2 = (k + 1) % 10; m.quad(rings[i][k], rings[i + 1][k], rings[i + 1][k2], rings[i][k2]);
+  }
+  const tailA = m.v(-.73, .03, 0), tailT = m.v(-1.05, .42, 0), tailB = m.v(-.92, 0, 0), tailD = m.v(-1.05, -.42, 0);
+  m.tri(tailA, tailT, tailB); m.tri(tailA, tailB, tailD);
+  for (const side of [-1, 1]) {
+    const a = m.v(-.3, -.03, side * .18), b = m.v(-.72, .02, side * .19), c = m.v(-.43, -.23, side * .6);
+    m.tri(a, b, c);
+  }
+  const dorsal = [[-.65,.14],[-.45,.31],[-.18,.48],[.18,.55],[.43,.39],[.56,.27]];
+  for (let i = 0; i < dorsal.length - 1; i++) {
+    const a = m.v(dorsal[i][0], dorsal[i][1], 0), b = m.v(dorsal[i + 1][0], dorsal[i + 1][1], 0), c = m.v(dorsal[i + 1][0], dorsal[i + 1][1] - .17, 0);
+    m.tri(a, b, c);
+  }
   return m;
 }

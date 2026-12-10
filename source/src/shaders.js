@@ -596,6 +596,46 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n
   c += E * pow(sat(dot(n, normalize(V + L))), 24.) * 1.6 + vec3f(.3, .6, .7) * pow(1. - sat(dot(n, V)), 3.) * .25 * vv.g;
   return fin(fog(c, i.wp, z));
 }
+struct GI { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) a: vec4f, @location(3) b: vec4f, @location(4) c: vec4f, @location(5) d: vec4f };
+@vertex fn vsGrouper(i: GI) -> VO {
+  var o: VO;
+  let ta = g.cam.w * i.b.y + i.b.w * TAU + i.b.x;
+  let R = i.a.w;
+  var P = i.a.xyz + vec3f(R * cos(ta), sin(ta * 2. + i.b.x * TAU) * .18 * i.b.z, R * .62 * sin(ta));
+  let T0 = normalize(vec3f(-R * sin(ta), cos(ta * 2. + i.b.x * TAU) * .36 * i.b.z, R * .62 * cos(ta))) * sign(i.b.y);
+  if (i.c.y > .5) {
+    let q = clamp(i.c.z, 0., 1.); let q2 = q * q * (3. - 2. * q);
+    P = mix(P, i.d.xyz, q2);
+  }
+  let S = normalize(cross(vec3f(0., 1., 0.), T0)); let Up = cross(T0, S);
+  var l = i.p * i.b.z;
+  let tail = ss(.0, .75, -i.p.x);
+  l.z += sin(g.cam.w * (5.5 + i.b.z) + i.c.w * 1.7 + i.p.x * 8.) * .13 * tail * i.b.z;
+  let w = P + T0 * l.x + Up * l.y + S * l.z;
+  o.cp = g.vp * vec4f(w, 1.); o.wp = w;
+  o.n = T0 * i.n.x + Up * i.n.y + S * i.n.z;
+  o.op = i.p; o.sd = i.b.x;
+  o.lt = shadow1(w);
+  return o;
+}
+@fragment fn fsGrouper(i: VO) -> @location(0) vec4f {
+  let n = normalize(i.n); let L = g.sun.xyz; let V = normalize(g.cam.xyz - i.wp);
+  let z = zone(i.wp); let vv = vol(i.wp);
+  let tx = textureSample(tD, sR, i.op.xy * 1.8 + vec2f(i.sd * 5.1, i.sd * 2.7));
+  let top = ss(-.15, .3, i.op.y);
+  let spots = ss(.48, .78, tx.a + .22 * sin(i.op.x * 19. + i.op.z * 23. + i.sd * 50.));
+  let stripe = .5 + .5 * sin(i.op.x * 12. - i.op.y * 6. + tx.b * 3.);
+  var alb = mix(vec3f(.24, .32, .26), vec3f(.55, .43, .24), top);
+  alb = mix(alb, vec3f(.095, .13, .10), spots * (.48 + .25 * stripe));
+  alb = mix(alb, vec3f(.84, .74, .48), ss(.0, -.28, i.op.y) * .7);
+  let eye = exp(-pow((i.op.x - .67) / .075, 2.) - pow((i.op.y - .105) / .065, 2.) - pow((abs(i.op.z) - .105) / .035, 2.));
+  alb = mix(alb, vec3f(.006, .009, .007), eye);
+  let E = sunE(i.wp.y, z) * i.lt;
+  var c = alb * (E * (.24 + .76 * sat(dot(n, L))) + amb(i.wp, n, vv.g, z) * 1.25);
+  c += E * pow(sat(dot(n, normalize(V + L))), 22.) * 1.1;
+  c += vec3f(.30, .48, .40) * pow(1. - sat(dot(n, V)), 3.) * .23 * vv.g;
+  return fin(fog(c, i.wp, z));
+}
 @vertex fn vsManta(i: VI) -> VO {
   var o: VO;
   let t = g.cam.w; let R = i.a.w; let sz = i.b.z;

@@ -3,6 +3,7 @@
 // ============================================================================
 const $ = (id) => document.getElementById(id);
 const canvas = $('c'), info = $('i'), body = document.body;
+const fishOverlay = $('fu'), fishLine = $('fl'), fishBobber = $('fb'), fishRipple = $('fr'), fishPrompt = $('fp'), fishAction = $('fa');
 // a phone held upright gets the page turned on its side (see template.html)
 const rot = matchMedia('(orientation:portrait) and (pointer:coarse)');
 // loading bar: each stage glides it to `to` (the share done) over ~`ms` on the compositor, so it moves while this
@@ -82,6 +83,7 @@ const vbSolid = { arrayStride: 16, attributes: [A(0, 0, 'float32x3'), A(1, 12, '
 const ibSolid = { arrayStride: 48, stepMode: 'instance', attributes: [A(2, 0, 'float32x4'), A(3, 16, 'float32x4'), A(4, 32, 'float32x4')] };
 const ibLeaf = { arrayStride: 36, stepMode: 'instance', attributes: [A(0, 0, 'float32x4'), A(1, 16, 'float32x4'), A(2, 32, 'unorm8x4')] };
 const ibAnim = { arrayStride: 32, stepMode: 'instance', attributes: [A(2, 0, 'float32x4'), A(3, 16, 'float32x4')] };
+const ibGrouper = { arrayStride: 64, stepMode: 'instance', attributes: [A(2, 0, 'float32x4'), A(3, 16, 'float32x4'), A(4, 32, 'float32x4'), A(5, 48, 'float32x4')] };
 const ibBub = { arrayStride: 32, stepMode: 'instance', attributes: [A(0, 0, 'float32x4'), A(1, 16, 'float32x4')] };
 const ibSnow = { arrayStride: 16, stepMode: 'instance', attributes: [A(0, 0, 'float32x4')] };
 
@@ -104,6 +106,7 @@ const pLeaf5 = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: 
 const pLeafS = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: { ROWS: 3, FAR: 70 } });
 const pLeafF = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: { ROWS: 3 } });
 const pFish = scenePipe(mAnim, 'vsFish', 'fsFish', [vbSolid, ibAnim]);
+const pGrouper = scenePipe(mAnim, 'vsGrouper', 'fsGrouper', [vbSolid, ibGrouper]);
 const pManta = scenePipe(mAnim, 'vsManta', 'fsManta', [vbSolid, ibAnim]);
 const pSurf = scenePipe(mSurf, 'vs', 'fs', [], { strip: true }), pBack = scenePipe(mSurf, 'vsB', 'fsB', [], { strip: true });
 const pBub = scenePipe(mSpr, 'vsBub', 'fsBub', [ibBub], { strip: true, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } });
@@ -287,16 +290,19 @@ for (const m of meshes) { m.v0 = nV; m.i0 = nI; nV += m.nv; nI += m.ib.length; }
 const allV = new Uint8Array(nV * 16), allI = new Uint32Array(nI);
 for (const m of meshes) { allV.set(new Uint8Array(m.vb), m.v0 * 16); allI.set(m.ib, m.i0); }
 const vbMesh = buf(allV, BU.VERTEX), ibMesh = buf(allI, BU.INDEX);
+const GROUPER = meshGrouper().build(), vbGrouper = buf(GROUPER.vb, BU.VERTEX), ibGrouperMesh = buf(GROUPER.ib, BU.INDEX);
 const vbTerrain = buf(new Uint8Array(T.vb), BU.VERTEX), ibTerrain = buf(T.ib, BU.INDEX);
 const nSolid = Wd.solids.data.length / 12;
 const solidData = new Float32Array((nSolid + 1) * 12); solidData.set(Wd.solids.data); solidData.set([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0], nSolid * 12);
 const ibSolids = buf(solidData, BU.VERTEX);
 const ibChunk = Wd.chunks.map((c) => buf(c.data, BU.VERTEX)), ibProp = Wd.props.map((c) => buf(c.data, BU.VERTEX));
 const ibBig = buf(new Uint8Array(Wd.big.buf), BU.VERTEX), ibBigF = buf(new Uint8Array(Wd.bigF.buf), BU.VERTEX), ibSmall = buf(new Uint8Array(Wd.small.buf), BU.VERTEX);
-const ibFish = buf(Wd.fish, BU.VERTEX), ibManta = buf(Wd.mantas, BU.VERTEX), ibBubbles = buf(Wd.bubbles, BU.VERTEX), ibSnowB = buf(Wd.snow, BU.VERTEX);
+const ibFish = buf(Wd.fish, BU.VERTEX), ibManta = buf(Wd.mantas, BU.VERTEX), ibGroupers = buf(Wd.groupers, BU.VERTEX), ibBubbles = buf(Wd.bubbles, BU.VERTEX), ibSnowB = buf(Wd.snow, BU.VERTEX);
 const ibGl = buf(Wd.glints, BU.VERTEX), nGl = Wd.glints.length / 8;
 const nFish = Wd.fish.length / 8, nManta = Wd.mantas.length / 8, nBub = Wd.bubbles.length / 8, nSnow = Wd.snow.length / 4;
 const MANTA = meshes[12], FISH = meshes[13];
+const uploadGrouper = (index) => Q.writeBuffer(ibGroupers, index * 64, Wd.groupers, index * 16, 64);
+const fishingSnapshot = { x: 0, y: 0, z: 0, yaw: 0, onLand: false, grounded: false, active: false };
 Q.writeTexture({ texture: tVol }, Wd.volD, { bytesPerRow: NX, rowsPerImage: NY / 2 }, [NX / 2, NY / 2, NZ / 2]);
 Q.writeTexture({ texture: tMap }, Wd.gm, { bytesPerRow: 2048 }, [512, 512]);
 
@@ -413,6 +419,8 @@ let kf = 0, kb = 0, kl = 0, kr = 0, ku = 0, kd = 0, ks = 0, mdx = 0, mdy = 0, lk
 const TANH = 0.6, NEAR = 0.1, EXPO = 0.62, RAYS = 0.54;
 const submitList = [null];
 const rowOrd = new Uint8Array(CELLS);
+let seenFishingState = 'READY';
+const fishScreen = new Float32Array(4);
 // Draws the cells of a cell-sorted buffer that are in view and within [minD, maxD) (scaled by `det`, but not for the
 // terrain) as merged runs, nearest rows first.
 function drawCells(r, start, lo, hi, mar, indexed, verts, minD, maxD) {
@@ -440,6 +448,36 @@ function drawCells(r, start, lo, hi, mar, indexed, verts, minD, maxD) {
         run = -1;
       }
     }
+  }
+}
+function projectFishingPoint(o, s) {
+  const dx = fishing.points[o] - F[CX], dy = fishing.points[o + 1] - F[CY], dz = fishing.points[o + 2] - F[CZ];
+  const depth = dx * F[FX] + dy * F[FY] + dz * F[FZ];
+  if (depth <= NEAR) return false;
+  fishScreen[s] = (dx * F[RX] + dz * F[RZ]) / (depth * TANH * W / H) * 50 + 50;
+  fishScreen[s + 1] = 50 - (dx * F[UX] + dy * F[UY] + dz * F[UZ]) / (depth * TANH) * 50;
+  return true;
+}
+function updateFishingUI() {
+  const state = fishing.state, active = state !== 'READY';
+  fishPrompt.hidden = menu || (!fishing.eligible && !active);
+  fishAction.hidden = menu || !mob || !((fishing.eligible && state === 'READY') || state === 'BITE');
+  fishAction.textContent = state === 'BITE' ? 'Hook fish' : 'Cast line';
+  fishPrompt.textContent = state === 'READY' ? 'R / click — Cast line' : state === 'CASTING' ? 'Casting…' : state === 'WAITING' ? 'Waiting for a bite…' : state === 'BITE' ? 'Bite! R / click' : state === 'REELING' ? 'Reeling in…' : 'Grouper landed!';
+  if (state !== seenFishingState) {
+    if (state === 'CASTING') fishingCue('cast');
+    else if (state === 'BITE') fishingCue('bite');
+    else if (state === 'LANDED') fishingCue('land');
+    seenFishingState = state;
+  }
+  const showLine = !menu && state !== 'READY' && state !== 'LANDED' && projectFishingPoint(0, 0) && projectFishingPoint(9, 2);
+  fishOverlay.hidden = !showLine;
+  if (showLine) {
+    fishLine.setAttribute('x1', fishScreen[0]); fishLine.setAttribute('y1', fishScreen[1]);
+    fishLine.setAttribute('x2', fishScreen[2]); fishLine.setAttribute('y2', fishScreen[3]);
+    fishBobber.setAttribute('cx', fishScreen[2]); fishBobber.setAttribute('cy', fishScreen[3]);
+    fishRipple.setAttribute('cx', fishScreen[2]); fishRipple.setAttribute('cy', fishScreen[3] + .35);
+    fishRipple.style.opacity = state === 'BITE' ? '.9' : '.45';
   }
 }
 function render() {
@@ -502,6 +540,7 @@ function render() {
     r.setPipeline(pLeafF); r.setVertexBuffer(0, ibBigF); drawCells(r, Wd.bigF.start, Wd.bigF.lo, Wd.bigF.hi, 5, false, 6, 58, 150);
     r.setPipeline(pLeafS); r.setVertexBuffer(0, ibSmall); drawCells(r, Wd.small.start, Wd.small.lo, Wd.small.hi, 1.5, false, 6, 0, 70);
   }
+  r.setPipeline(pGrouper); r.setVertexBuffer(0, vbGrouper); r.setVertexBuffer(1, ibGroupers); r.setIndexBuffer(ibGrouperMesh, 'uint32'); r.drawIndexed(GROUPER.ib.length, Wd.groupers.length / 16);
   const ix = IX - cx, iz = IZ - cz;
   if (ix * ix + iz * iz < 210 * 210 && ix * fx + iz * fz + (-15 - cy) * fy > -78) drawIsland(r, false);
   r.setPipeline(pSurf); r.draw(4);
@@ -565,6 +604,7 @@ function collide() {
 
 let onLand = false, jump = false, space = 0;
 function visit(i) {
+  fishing.cancel();
   F[VX] = F[VY] = F[VZ] = mdx = mdy = lkx = lky = l2x = l2y = 0;
   onLand = jump = false; F[STANCE] = CR;
   if (i < 6) lookAt(...POSES[i]);
@@ -630,8 +670,12 @@ function frame(now) {
     }
     F[YAW] = yaw; F[PIT] = pitch; F[VX] = vx; F[VY] = vy; F[VZ] = vz; F[MX] = x - F[CX]; F[MY] = y - F[CY]; F[MZ] = z - F[CZ];
     collide();
+    fishingSnapshot.x = F[CX]; fishingSnapshot.y = F[CY]; fishingSnapshot.z = F[CZ]; fishingSnapshot.yaw = F[YAW];
+    fishingSnapshot.onLand = onLand; fishingSnapshot.grounded = grounded; fishingSnapshot.active = !menu;
+    fishing.tick(dt, fishingSnapshot);
   }
   render();
+  updateFishingUI();
   if (hud) {
     hN++; if (dtr > hMax) hMax = dtr; if (dtr < hMin) hMin = dtr; if (dtr > hPer * 1.5) { hLate++; hTot++; }
     F[HUDT] += dtr / 1000;
@@ -648,6 +692,7 @@ const key = (e, v) => {
     default: if (v && !e.repeat) {
       if (e.code === 'KeyH') { hud = !hud; hTot = 0; hPer = 1e9; info.textContent = ''; }
       else if (e.code === 'KeyM') mute();
+      else if (e.code === 'KeyR') fishing.action();
       else if (e.code === 'Escape') ui(true);
       else if (e.code >= 'Digit1' && e.code <= 'Digit7') visit(e.code.charCodeAt(5) - 49);
     }
@@ -656,11 +701,14 @@ const key = (e, v) => {
 // behind the menu only the stats and mute keys work
 addEventListener('keydown', (e) => { if (menu && e.code !== 'KeyH' && e.code !== 'KeyM') return; sound(); key(e, 1); });
 addEventListener('keyup', (e) => key(e, 0));
-const release = () => { kf = kb = kl = kr = ku = kd = ks = space = 0; jump = false; tId = -1; tN = 0; };
+const release = () => { kf = kb = kl = kr = ku = kd = ks = space = 0; jump = false; tId = -1; tN = 0; fishing.cancel(); };
 const capture = () => { sound(); const p = canvas.requestPointerLock({ unadjustedMovement: true }); if (p && p.catch) p.catch(() => canvas.requestPointerLock()).catch(() => 0); };
-canvas.addEventListener('click', capture);
+canvas.addEventListener('click', () => { sound(); if (document.pointerLockElement === canvas) fishing.action(); else capture(); });
+fishAction.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); });
+fishAction.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); sound(); fishing.action(); });
 addEventListener('mousemove', (e) => { if (document.pointerLockElement === canvas) { mdx += e.movementX; mdy += e.movementY; } });
 addEventListener('blur', release);
+document.addEventListener('visibilitychange', () => { if (document.hidden) release(); });
 const touch = (e) => {
   e.preventDefault(); sound(); tN = e.touches.length;
   let f = null, first = false; for (let i = 0; i < tN; i++) if (e.touches[i].identifier === tId) f = e.touches[i];

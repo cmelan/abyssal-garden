@@ -36,4 +36,25 @@
       }
     } else if (/Digit[1-7]/.test(e.code)) stop();
   });
+  globalThis.grouperQA = {
+    shore() {
+      stop(); fishing.cancel();
+      for (let k = 0; k < 128; k++) for (let r = 20; r <= 45; r += .5) {
+        const a = k / 128 * TAU, dx = cos(a), dz = sin(a), x = IX + dx * r, z = IZ + dz * r, h = islandHeight(x, z);
+        if (h <= -.2 || h >= 3 || islandHeight(x + dx * 8, z + dz * 8) > -.65) continue;
+        lookAt(x, h + EYE, z, x + dx * 12, 0, z + dz * 12);
+        onLand = true; F[STANCE] = EYE; F[VX] = F[VY] = F[VZ] = 0;
+        return { x, y: h, z, yaw: F[YAW] };
+      }
+      return null;
+    },
+    fish(index = 0) {
+      stop(); const p = new Float32Array(3); grouperWorldPosition(index, F[TIME], p);
+      lookAt(p[0] - 3, p[1] + .8, p[2] - 2, p[0], p[1], p[2]);
+      onLand = false; F[STANCE] = CR; return Array.from(p);
+    },
+    action: () => fishing.action(),
+    state: () => ({ state: fishing.state, eligible: fishing.eligible, selected: fishing.selected, progress: fishing.progress, snapshot: { ...fishingSnapshot }, menu }),
+    population: () => ({ rows: Wd.groupers.length / 16, adult: Wd.groupers[8], catchable: Array.from({ length: 12 }, (_, i) => Wd.groupers[(i + 1) * 16 + 8]) }),
+  };
 }

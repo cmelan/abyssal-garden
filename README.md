@@ -23,6 +23,7 @@ Nothing to install, and it works offline. It needs a browser with **WebGPU**. If
 - **Manta rays**, schools of fish, rising bubbles and drifting particles
 - **A purple grotto** with glowing magenta ground cover, coral and barrel sponges
 - **A tropical island** with a sandy cove, a turquoise shelf and a palm-covered ridge you can walk on
+- **One giant grouper and three pods of smaller groupers** around the reef; you can fish for the small ones from shore
 - **A soundscape** made up as you listen: a deep rumble, distant whale calls, soft chimes and bubbles
 
 | | |
@@ -40,6 +41,7 @@ Nothing to install, and it works offline. It needs a browser with **WebGPU**. If
 | Swim / walk | `W` `A` `S` `D` |
 | Up / down | `E` / `Q` |
 | Rise while swimming / jump on land | `Space` |
+| Cast / hook a small grouper from shore | `R` or primary click |
 | Move faster | Hold `Shift` |
 | Jump to a viewpoint | `1` to `6` underwater, `7` on the island |
 | Menu | `Esc` releases the mouse and opens the menu with the list of controls; **Resume** takes you back |
@@ -49,7 +51,7 @@ Nothing to install, and it works offline. It needs a browser with **WebGPU**. If
 
 The seabed, cliffs and arches are solid: you glide along the rock instead of swimming into it, and you still fit through every tunnel and arch. Kelp, plants, corals, sponges, loose rocks, the floating boulders, the ship and the whale tail you can swim through.
 
-**On a touchscreen:** hold one finger down to swim forward and slide it to steer. Put a second finger down to go faster. The `≡` button in the corner opens the menu. Phones always show the scene in landscape and start on Low or Medium detail. (Touch support is experimental.)
+**On a touchscreen:** hold one finger down to swim forward and slide it to steer. Put a second finger down to go faster. When you stand beside the sea, a **Cast line** button appears for fishing. The `≡` button in the corner opens the menu. Phones always show the scene in landscape and start on Low or Medium detail. (Touch support is experimental.)
 
 ## Detail levels
 
@@ -91,6 +93,7 @@ This writes a new `index.html` next to this README. `npm run build:readable` wri
 | [`source/src/shaders.js`](source/src/shaders.js) | The look: water and fog colors, lighting, kelp, rocks, the water surface and light rays (WGSL shader code) |
 | [`source/src/main.js`](source/src/main.js) | The renderer, the camera, the controls, the six viewpoints and the camera path the world is laid out around |
 | [`source/src/audio.js`](source/src/audio.js) | The soundscape |
+| [`source/src/fishing.js`](source/src/fishing.js) | Shore casting, grouper selection and the catch state machine |
 | [`source/src/quality.js`](source/src/quality.js) | The detail levels: which one a device starts on, and what is remembered between visits |
 | [`source/src/math.js`](source/src/math.js) | Noise, random numbers and mesh-building helpers |
 | [`source/src/dev.js`](source/src/dev.js) | Development tools (fly-through and benchmark), only in `dev.html` |

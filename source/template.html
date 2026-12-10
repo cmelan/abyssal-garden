@@ -117,6 +117,24 @@ svg { width: 1.5em; height: 1.5em; fill: currentColor; }
   position: absolute; top: 1em; left: 1.2em; margin: 0; font: .8em/1.6 ui-monospace, Consolas, monospace;
   white-space: pre-wrap; text-shadow: 0 1px 4px #000; pointer-events: none;
 }
+#fu { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; fill: none; }
+#fl { stroke: #e8fbff; stroke-width: 1.5; filter: drop-shadow(0 1px 1px #001820); }
+#fb { fill: #ffca68; stroke: #fff; stroke-width: 1.5; }
+#fr { fill: none; stroke: #baf8ff; stroke-width: 1; opacity: .7; }
+#fp {
+  position: absolute; left: 50%; bottom: 2.2em; transform: translateX(-50%); padding: .55em .9em;
+  border-radius: .5em; background: #03222ddd; box-shadow: 0 .2em .8em #0008; text-align: center;
+  text-shadow: 0 1px 3px #000; pointer-events: none;
+}
+#fa {
+  display: none; position: absolute; left: 50%; bottom: .7em; transform: translateX(-50%);
+  padding: .75em 1.6em; background: linear-gradient(#ffe09b, #eaa63e); touch-action: manipulation;
+}
+@media (pointer: coarse) {
+  #fa:not([hidden]) { display: flex; }
+  #fp { bottom: 5.5em; }
+}
+[hidden] { display: none !important; }
 </style>
 </head>
 <body class=l>
@@ -137,6 +155,7 @@ svg { width: 1.5em; height: 1.5em; fill: currentColor; }
         </p>
         <p>
           <i><b>Space</b></i>Rise / jump
+          <i><b>R</b></i>Cast / hook
           <i><b>Esc</b></i>Menu
           <i><b>M</b></i>Mute
           <i><b>H</b></i>Stats
@@ -152,6 +171,11 @@ svg { width: 1.5em; height: 1.5em; fill: currentColor; }
 </div>
 <button id=o aria-label=Menu>≡</button>
 <pre id=i></pre>
+<svg id=fu viewBox="0 0 100 100" preserveAspectRatio=none aria-hidden=true>
+  <line id=fl></line><circle id=fb r=.75></circle><ellipse id=fr rx=1.8 ry=.45></ellipse>
+</svg>
+<p id=fp hidden></p>
+<button id=fa hidden>Cast line</button>
 <script>
 /*SCRIPT*/
 </script>
