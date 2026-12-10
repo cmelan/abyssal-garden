@@ -81,6 +81,71 @@ fn dens(p: vec3f) -> f32 {
   }
   return min(d, 3. - p.y);
 }
+// ---- the volcanic island: a cone with a caldera, a cliff block of basalt columns behind it (with a causeway of
+// columns stepping into the sea), a black sand beach towards the sun, a sea arch off its side
+const IC = vec2f(${ISLC[0]}, ${ISLC[1]}); const IS = vec2f(${ISLS[0]}, ${ISLS[1]}); const IP = vec2f(${-ISLS[1]}, ${ISLS[0]});
+// 2D cells of the basalt columns: x = F2 - F1 (0 on the joints), y = cell id, zw = the cell's point (cell units)
+fn cols(p: vec2f) -> vec4f {
+  let i = floor(p); let f = fract(p); var d1 = 9.; var d2 = 9.; var o4 = vec4f(0.);
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let o = vec2f(f32(x), f32(y)); let h = h33(vec3f(i + o, 7.)); let r = o + .2 + h.xy * .6 - f; let l = dot(r, r);
+    if (l < d1) { d2 = d1; d1 = l; o4 = vec4f(0., h.z, p + r); } else if (l < d2) { d2 = l; }
+  } }
+  o4.x = sqrt(d2) - sqrt(d1);
+  return o4;
+}
+fn isl(p: vec3f) -> f32 {
+  let q = p.xz - IC; let a = dot(q, IS); let b = dot(q, IP); let rq = length(q);
+  let n2 = fbm(vec3f(q * .05, 3.1), 3) - .5;
+  // concave cone, summit 4 m towards the cliffs and steeper on their side; gullies run down its flanks
+  let ca = a + 4.;
+  let r = length(vec2f(ca * select(1.6, 1., ca > 0.), b)) * (1. + .2 * n2);
+  let x = max(r - 6., 0.);
+  var h = 33. - 1.35 * x + .012 * x * x - max(x - 22., 0.) * max(x - 22., 0.) * .07;
+  h -= 1.3 * ss(4., 14., x) * (abs(fract(atan2(b, ca) * 2.4 + n2 * 1.6 + x * .02) - .5) - .25) * 4.;
+  // black sand beach: a long gentle apron towards +a, dropping off steeply under the water
+  let t = a - 22.;
+  h = smax(h, 5. - .1 * t - .008 * t * abs(t) - max(t - 18., 0.) * max(t - 18., 0.) * .08 - max(abs(b) - 15., 0.) * max(abs(b) - 15., 0.) * .03, 4.);
+  h -= ss(46., 58., rq) * 14.;
+  var d = h - p.y;
+  // cliff block: basalt columns 2.6 m across, their tops stepped near the edge, flaring into talus under water
+  let bq = q - IS * -10.; let rb = length(bq);
+  let c = cols(bq / 2.6); let cc = length(c.zw) * 2.6;
+  let rc = 19. + 3. * n2;
+  let edge = ss(rc - 7., rc, cc);
+  let jt = min(c.x * 1.3, 1.);
+  let inside = rc + (c.y - .5) * 1.6 - cc;
+  var blk = min(21. + (c.y - .5) * 2.4 * edge - p.y, select(-1., jt, inside > 0.));
+  blk = max(blk, min(rc - 1.2 + max(-2. - p.y, 0.) * .65 - rb, -1. - p.y));
+  // the causeway: columns outside the block on the arch side, lower further out
+  let sec = dot(normalize(c.zw + vec2f(1e-4)), IS * -.35 + IP * .94);
+  let cw = 3.4 - (cc - rc) * .45 + (c.y - .5) * 1.3;
+  if (inside <= 0. && cc < rc + 12. && sec > .5) { blk = max(blk, min(cw - p.y, jt)); }
+  d = smax(d, blk, .6);
+  // caldera
+  let cq = p - vec3f(IC.x - IS.x * 4., 36.5, IC.y - IS.y * 4.);
+  d = min(d, length(cq * vec3f(1., 1.2, 1.)) - 12.5);
+  // sea arch off the side, legs in the water
+  var ar = p - vec3f(IC.x + IS.x * 4. + IP.x * 45., -1.5, IC.y + IS.y * 4. + IP.y * 45.);
+  ar = vec3f(dot(ar.xz, IS), ar.y / 1.25, dot(ar.xz, IP));
+  d = smax(d, 1.9 + .5 * n2 - length(vec2f(length(ar.xy) - 6.6, ar.z)), 1.2);
+  // rock: rough lava on the slopes, crisp columns, smooth sand, reef-like below the water
+  let w = vec3f(fbm(p * .04 + 11., 3), fbm(p * .04 + 47., 3), fbm(p * .04 + 83., 3)) - .5;
+  let sand = ss(26., 32., a) * ss(6., 3., p.y);
+  let uw = ss(-2., -9., p.y);
+  let rough = mix(mix(1.2, .2, sand), .3, ss(rc - 2., rc + 1., rb) * (1. - uw) * ss(14., 8., rb - rc)) * (1. - uw) + 2.2 * uw;
+  d += rough * ((.5 - wor(p * .2 + w * 2.)) * 1.6 + (fbm(p * .4, 3) - .5) * 1.1);
+  d += (1. - sand) * .5 * (abs(fract(p.y * .31 + w.y * 2.2) - .5) - .25);
+  return min(d, (60. - rq) * 2.);
+}
+// the island grid: the world's density with the island added, and whether the island changed it
+@group(0) @binding(3) var<storage, read_write> DI: array<vec2f>;
+@compute @workgroup_size(4, 4, 4) fn mainI(@builtin(global_invocation_id) id: vec3u) {
+  if (any(id >= u.n.xyz)) { return; }
+  let p = u.o.xyz + vec3f(id) * u.o.w;
+  let g0 = dens(p); let v = smax(g0, isl(p), 3.);
+  DI[id.x + u.n.x * (id.y + u.n.y * id.z)] = vec2f(v, select(0., 1., v != g0));
+}
 @compute @workgroup_size(4, 4, 4) fn main(@builtin(global_invocation_id) id: vec3u) {
   if (any(id >= u.n.xyz)) { return; }
   var d = dens(u.o.xyz + vec3f(id) * u.o.w);
@@ -190,13 +255,18 @@ const WK = array<vec3f, 10>(vec3f(1., 2., 1.), vec3f(-2., 1., .9), vec3f(3., 1.,
 
 // ---------------------------------------------------------------- shared scene code
 const S_G = /*wgsl*/`
-struct G { vp: mat4x4f, sm: mat4x4f, cam: vec4f, right: vec4f, up: vec4f, fwd: vec4f, sun: vec4f, res: vec4f, mis: vec4f };
+struct G { vp: mat4x4f, sm: mat4x4f, cam: vec4f, right: vec4f, up: vec4f, fwd: vec4f, sun: vec4f, res: vec4f, mis: vec4f,
+  smI: mat4x4f, sunI: vec4f, air: vec4f };
 const SIG = vec3f(.058, .0235, .0195);
 const KD = vec3f(.056, .0245, .0170);
 const WCOL = vec3f(.16, .58, .90);
 const KDZ = vec3f(.034, .023, .018);
 const PCOL = vec3f(.58, .66, .98);
 const SUNC = vec3f(1.7, 1.6, 1.45);
+// above the water: the low golden sun (g.sunI), the island and the wind
+const SUNA = vec3f(2.9, 2.2, 1.45);
+const ISC = vec2f(${ISLC[0]}, ${ISLC[1]}); const ISS = vec2f(${ISLS[0]}, ${ISLS[1]});
+const WIND = ISS;
 const TAU = 6.2831853;
 const LOW = ${LV > 1};
 fn sat(x: f32) -> f32 { return clamp(x, 0., 1.); }
@@ -215,6 +285,16 @@ fn airFog(c: vec3f, d: f32, rd: vec3f) -> vec3f {
 fn ign(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(.06711056, .00583715)))); }
 fn hs(x: f32) -> f32 { return fract(sin(x * 127.1) * 43758.5453); }
 fn kd(z: f32) -> vec3f { return mix(KD, KDZ, z); }
+fn h22(p: vec2f) -> vec3f { var q = fract(vec3f(p.xyx) * vec3f(.1031, .1030, .0973)); q += dot(q, q.yxz + 33.33); return fract((q.xxy + q.yzz) * q.zyx); }
+// joints between the basalt columns: F2 - F1 of 2D cells (0 on a joint)
+fn cols2(p: vec2f) -> f32 {
+  let i = floor(p); let f = fract(p); var d1 = 9.; var d2 = 9.;
+  for (var y = -1; y <= 1; y++) { for (var x = -1; x <= 1; x++) {
+    let o = vec2f(f32(x), f32(y)); let r = o + .2 + h22(i + o).xy * .6 - f; let l = dot(r, r);
+    if (l < d1) { d2 = d1; d1 = l; } else if (l < d2) { d2 = l; }
+  } }
+  return sqrt(d2) - sqrt(d1);
+}
 fn sg(z: f32) -> vec3f { return mix(SIG, vec3f(.034, .026, .022), z); }
 fn fin(c: vec3f) -> vec4f { return vec4f(min(max(c, vec3f(0.)), vec3f(40.)), 1.); }
 const KDF = vec3f(.043, .045, .042);
@@ -238,7 +318,35 @@ const S_B = S_G + /*wgsl*/`
 @group(0) @binding(6) var tD: texture_2d<f32>;
 @group(0) @binding(7) var tV: texture_3d<f32>;
 @group(0) @binding(8) var tM: texture_2d<f32>;
-@group(0) @binding(9) var tShelf: texture_2d<f32>;
+@group(0) @binding(9) var tShI: texture_depth_2d;
+@group(0) @binding(10) var tShelf: texture_2d<f32>;
+// the island's own shadow map, for the low sun above the water
+fn shadowI(p: vec3f) -> f32 {
+  let q = g.smI * vec4f(p, 1.); let s = vec3f(q.x * .5 + .5, .5 - q.y * .5, q.z - .0004);
+  if (any(abs(q.xy) > vec2f(.995))) { return 1.; }
+  if (LOW) { return textureSampleCompareLevel(tShI, sS, s.xy, s.z); }
+  let e = 1.6 / ${SHADOW}.; var a = 0.;
+  for (var x = -1; x <= 1; x++) { for (var y = -1; y <= 1; y++) { a += textureSampleCompareLevel(tShI, sS, s.xy + vec2f(f32(x), f32(y)) * e, s.z); } }
+  return a / 9.;
+}
+// sky: golden towards the low sun, blue overhead, warm haze at the horizon, a few clouds
+fn skyBase(rd: vec3f) -> vec3f {
+  let ms = max(dot(rd, g.sunI.xyz), 0.); let y = rd.y;
+  let yy = pow(max(y, 0.), .5);
+  var c = mix(mix(vec3f(1.0, .76, .52), vec3f(.62, .70, .80), ss(0., .35, yy)), vec3f(.17, .38, .80), ss(.25, 1., yy));
+  c = mix(c, vec3f(.62, .55, .52), ss(0., -.3, y));
+  return c + vec3f(1.25, .68, .28) * (pow(ms, 7.) * .6 + pow(ms, 48.) * .9);
+}
+fn haze(rd: vec3f) -> vec3f { return skyBase(normalize(vec3f(rd.x, .035, rd.z))); }
+fn sky(rd: vec3f) -> vec3f {
+  let mu = dot(rd, g.sunI.xyz); let y = rd.y;
+  var c = skyBase(rd);
+  let cp = rd.xz / (max(y, 0.) + .1);
+  let cn = textureSampleLevel(tD, sR, cp * .045 + vec2f(g.cam.w * .0015, 0.), 1.).a * .65 + textureSampleLevel(tD, sR, cp * .13 + .3, 0.).a * .45;
+  let cl = ss(.52, .8, cn) * ss(.0, .1, y);
+  c = mix(c, mix(vec3f(.78, .58, .50), vec3f(1.7, 1.1, .55), pow(max(mu, 0.), 4.)), cl * .7);
+  return c + vec3f(70., 50., 26.) * ss(.99955, .99975, mu) * (1. - cl * .8);
+}
 fn shUV(p: vec3f) -> vec3f { let s = g.sm * vec4f(p, 1.); return vec3f(s.x * .5 + .5, .5 - s.y * .5, s.z - .0007); }
 fn shadow1(p: vec3f) -> f32 { let s = shUV(p); return textureSampleCompareLevel(tSh, sS, s.xy, s.z); }
 fn shadow4(p: vec3f) -> f32 {
@@ -275,7 +383,22 @@ fn amb(p: vec3f, n: vec3f, sky: f32, z: f32) -> vec3f {
 fn zone(p: vec3f) -> f32 { return mix(g.sun.w, textureSampleLevel(tM, sC, p.xz / 384. + .5, 0.).b, .2); }
 fn side(p: vec3f, n: vec3f, open: f32, z: f32) -> vec3f { return mix(WCOL, PCOL, z) * exp(kd(z) * min(p.y, 0.)) * open * (1. - abs(n.y)) * .7; }
 // skylight at most 150 m along the ray: past that, terrain and the background behind it (vsB) get the same haze
+// seen from the air: haze along the air part of the ray; under the water also absorption and scattering from the
+// surface on (refracted more steeply down)
+fn fogA(c: vec3f, wp: vec3f, z: f32) -> vec3f {
+  let v = wp - g.cam.xyz; let d = length(v); let rd = v / d;
+  var col = c; var da = d;
+  if (wp.y < 0. && rd.y < -1e-4) {
+    da = min(g.cam.y / -rd.y, d);
+    let dw = (d - da) * 1.4;
+    let rw = normalize(vec3f(rd.x * .75, rd.y, rd.z * .75));
+    col = c * exp(-sg(z) * dw) * ss(230., 185., d) + fogIn(g.cam.xyz + rd * da, rw, dw, z, g.sun.xyz) * .9;
+  }
+  let ta = exp(-da * .0011);
+  return col * ta + haze(rd) * (1. - ta);
+}
 fn fog(c: vec3f, wp: vec3f, z: f32) -> vec3f {
+  if (g.air.x > .5) { return fogA(c, wp, z); }
   let v = wp - g.cam.xyz; let d = length(v); let rd = v / d;
   if (wp.y > 0. && g.cam.y >= 0.) { return airFog(c, d, rd); }
   return c * exp(-sg(z) * d) * ss(230., 185., d) + fogIn(g.cam.xyz, rd, d, z, g.sun.xyz) * (.58 + .42 * vol(g.cam.xyz + rd * min(d, 150.)).g);
@@ -296,6 +419,8 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n
   if (i.c.x < 1.5 && i.c.z > 1.5 && g.res.x > 0.) { sc *= 1. - ss(i.c.z * .7, i.c.z, distance(i.a.xyz, g.cam.xyz) / g.mis.z); }
   var w = i.a.xyz + qrot(i.b, i.p * sc);
   w.y += sin(g.cam.w * .3 + i.c.y * 40.) * i.c.w;
+  // the rock ring around the world reaches the surface: keep it under the water, out of sight from the island
+  if (i.c.x < 1.5 && w.y > -3. && dot(w.xz, w.xz) > 22500.) { w.y = -3. + (w.y + 3.) * .12; }
   o.cp = g.vp * vec4f(w, 1.); o.wp = w; o.n = qrot(i.b, i.n.xyz); o.op = i.p * i.a.w + i.c.y * 37.; o.on = i.n.xyz;
   o.m = i.c; o.q = i.b; o.ao = i.n.w;
   return o;
@@ -381,6 +506,24 @@ fn tri(p: vec3f, n: vec3f, s: f32) -> TP {
       flu = mg * .35;
       alb = mix(alb, alb * vec3f(.85, .8, 1.4) + vec3f(.015, .0, .05), gm.b * .8);
     }
+    // the island above and just below the water: dark basalt with joints between the columns, red scoria by the
+    // crater, lichen on top, black sand on the beach, wet near the waterline; deeper it is the reef's rock
+    let iq = i.wp.xz - ISC;
+    let land = ss(62., 46., length(iq)) * ss(-4.5, .3, i.wp.y);
+    if (land > 0.) {
+      let jn = ss(.08, .015, cols2((iq + ISS * 10.) / 2.6)) * ss(24., 19., length(iq + ISS * 10.)) * ss(-3., 0., i.wp.y) * ss(23.5, 21.5, i.wp.y);
+      var bas = vec3f(.062, .060, .064) * (.55 + .9 * B.h) * (.8 + .4 * A.c);
+      bas = mix(bas, vec3f(.19, .07, .035) * (.6 + .8 * B.h), ss(.4, .62, big * .7 + B.c * .5) * ss(20., 26., i.wp.y) * .85);
+      let lic = ss(.74, .84, big2 * .7 + C.c * .45) * ss(.2, .7, n0.y) * ss(1.8, 4., i.wp.y);
+      bas = mix(bas, mix(vec3f(.42, .22, .05), vec3f(.34, .32, .14), B.c), lic * .6);
+      let sa = ss(.62, .85, n0.y) * ss(6.5, 4., i.wp.y) * ss(24., 29., dot(iq, ISS));
+      bas = mix(bas, vec3f(.046, .044, .044) * (.7 + .6 * F.h + .4 * C.h), sa);
+      bas = mix(bas, vec3f(.10, .08, .045) * (.7 + .5 * B.h), ss(.78, .92, n0.y) * ss(3., 4.5, i.wp.y) * (1. - sa) * ss(.42, .62, big) * .55);
+      let wet = ss(1.5, .1, i.wp.y);
+      bas = mix(bas * (1. - .45 * wet), vec3f(.30, .29, .27), ss(.62, .7, B.c * .5 + big2 * .6) * ss(.3, 1.6, i.wp.y) * ss(3.5, 2., i.wp.y) * .5);
+      alb = mix(alb, bas * (1. - .6 * jn), land);
+      gloss = mix(gloss, mix(.12, .55, wet), land); flu *= 1. - land;
+    }
   } else if (mat == 2) {
     // whale fluke: smooth pale stone with dark streaks running along its length
     alb = mix(vec3f(.42, .47, .48), vec3f(.10, .13, .15), ss(.40, .62, sk.a * .6 + sk2.b * .5)) * (.75 + .3 * B.h);
@@ -421,6 +564,20 @@ fn tri(p: vec3f, n: vec3f, s: f32) -> TP {
   let H = normalize(V + L);
   c += E * (.25 + ca) * pow(sat(dot(N, H)), mix(10., 70., gloss)) * gloss * ndl * 1.8;
   c += (amb(i.wp, reflect(-V, N), v1.g, z) + side(i.wp, reflect(-V, N), sat((v2.r - .5) * 2.7), z)) * ao * (.08 + gloss) * .6 * pow(1. - sat(dot(N, V)), 2.5);
+  // above the water: the low sun with the island's shadows, sky and bounce light, no water
+  let aw = ss(-.3, .3, i.wp.y);
+  if (aw > 0.) {
+    let LA = g.sunI.xyz; let HA = normalize(V + LA);
+    let sh = shadowI(i.wp + n0 * .25);
+    let nd = sat(dot(N, LA));
+    let aoA = i.ao * (.45 + .55 * ss(.1, .55, hgt)) * vao;
+    let sk = mix(vec3f(.22, .17, .13), vec3f(.36, .50, .78), N.y * .5 + .5) * aoA;
+    let gA = gloss * select(1., .3, mat == 2);
+    let alA = alb * select(vec3f(1.), vec3f(1.08, 1., .86), mat == 2);
+    var cA = alA * (SUNA * sh * nd + sk * 1.15) + emi;
+    cA += SUNA * sh * pow(sat(dot(N, HA)), mix(12., 80., gA)) * gA * nd * .6 + sk * gA * .5 * pow(1. - sat(dot(N, V)), 4.);
+    c = mix(c, cA, aw);
+  }
   return fin(fog(c, i.wp, z));
 }
 `;
@@ -476,7 +633,9 @@ fn pal(h: f32) -> vec3f {
     case 4 { col = mix(vec3f(.30, .15, .02), vec3f(.42, .25, .04), s1); pr = vec4f(.2, 1., .1, 0.); spc = vec3f(1., .85, .5); shp = vec2f(.5, .4); wav = 1.8; }
     case 5 { col = mix(vec3f(.85, .05, .40), vec3f(.60, .10, .80), step(.7, s1)); col = mix(col, vec3f(.95, .25, .55), step(.75, s2)); pr = vec4f(.22, .8, 0., .30); spc = vec3f(1., .35, .8); shp = vec2f(.6, .6); fls = 2.; }
     case 6 { col = mix(vec3f(.80, .16, .16), vec3f(.92, .36, .42), s1); pr = vec4f(.06, 1., 0., .10); spc = vec3f(1., .5, .5); shp = vec2f(.4, .3); wav = 2.; }
-    case 8 { col = mix(vec3f(.10, .24, .026), vec3f(.37, .54, .072), s1); pr = vec4f(0., .65, 0., 0.); shp = vec2f(.68, .58); wav = .15; fls = .045; }
+    case 8 { col = mix(vec3f(.40, .32, .13), vec3f(.17, .21, .07), s1 * s1); col = mix(col, vec3f(.52, .42, .20), step(.8, s2)); pr = vec4f(0., .7, 0., 0.); shp = vec2f(.22, .35); wav = .25; fls = 1.6; }
+    case 9 { col = mix(vec3f(.045, .10, .035), vec3f(.09, .14, .045), s1); pr = vec4f(0., .45, 0., 0.); shp = vec2f(.6, .55); wav = .15; fls = 1.2; }
+    case 10 { col = vec3f(.10, .075, .05); shp = vec2f(.05, .1); wav = 0.; fls = .25; }
     default { col = mix(vec3f(.05, .40, .36), vec3f(.10, .52, .58), s1); pr = vec4f(.1, .9, .2, .04); spc = vec3f(.3, 1., .9); shp = vec2f(.6, .5); }
   }
   pr.x = step(hs(s1 * 91.7 + s2 * 37.1 + i.b.x), pr.x);
@@ -496,9 +655,15 @@ fn pal(h: f32) -> vec3f {
   let nearK = select(1. - ss(26., 40., cd), 0., shp_);
   let farK = select((1. - ss(far * .8, far, cd)) * ss(.6, 2.2, distance(c, g.cam.xyz)) * ss(len * 1.1 + .5, len * 2.2 + 1.2, distance(i.a.xyz + d * (len * .5), g.cam.xyz)), 1., shp_);
   let ruf = sin(v * 10. + s2 * 30. + t * .6) * i.b.z * .36 * u * shape2(v) * nearK;
-  var p = c + S * (u * farK * select(i.b.z * .5 * shape, select(max(i.b.z * .5, .09) * shape, 0., ty == 1), shp_));
+  let wf = select(1., clamp(cd / 35., 1., 2.), ty == 8 || ty == 9);
+  var p = c + S * (u * farK * wf * select(i.b.z * .5 * shape, select(max(i.b.z * .5, .09) * shape, 0., ty == 1), shp_));
   p += N2 * ruf;
-  let sw = sway(i.a.xz, hA + (p.y - i.a.y), t) * select(1., .16, ty >= 8);
+  var sw = sway(i.a.xz, hA + (p.y - i.a.y), t);
+  if (i.a.y > -.3) { // above the water: gusts of wind from the sea instead of the current
+    let hh = hA + p.y - i.a.y;
+    let gst = .55 + .45 * sin(t * .9 + dot(i.a.xz, vec2f(.11, .07))) * sin(t * 2.3 + i.a.x * .3);
+    sw = WIND * hh * (.05 + .09 * gst) + vec2f(sin(t * 7. + s1 * 30.), cos(t * 6.3 + s2 * 30.)) * .02 * hh;
+  }
   p.x += sw.x; p.z += sw.y;
   o.cp = g.vp * vec4f(p, 1.); o.wp = p; o.n = normalize(N2 + S * u * .55 - T0 * cos(v * 10. + s2 * 30. + t * .6) * u * .7 * nearK); o.uv = vec2f(u, v);
   o.col = col; o.pr = pr; o.sd = vec2f(s1, s2); o.spc = spc;
@@ -561,6 +726,14 @@ struct GO { @builtin(position) cp: vec4f, @location(0) uv: vec2f, @location(1) @
   let m = ss(.2, .0, abs(i.uv.y - (.35 + .45 * i.sd.y))) * (1. - i.uv.x * i.uv.x);
   let lit = .35 + E.g * 1.2;
   c += i.spc * i.pr.x * (.1 + tw) * m * lit * .6;
+  let aw = ss(-.3, .3, i.wp.y);
+  if (aw > 0.) {
+    let LA = g.sunI.xyz; let sh = shadowI(i.wp + LA * .15); let nd = dot(n, LA);
+    let sk = mix(vec3f(.20, .16, .11), vec3f(.34, .47, .70), n.y * .5 + .5) * mix(.4, 1., i.uv.y);
+    var cA = SUNA * sh * (alb * max(nd, 0.) + trc * (max(-nd, 0.) * .8 + .2) * i.pr.y * .8) + alb * sk * 1.25;
+    cA += SUNA * sh * (pow(sat(dot(n, normalize(V + LA))), 30.) * .1 + trc * i.pr.y * pow(sat(dot(-V, LA)), 4.) * .9);
+    c = mix(c, cA, aw);
+  }
   return fin(fog(c, i.wp, z));
 }
 `;
@@ -692,11 +865,32 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
   var o: VO;
   let p = vec2f(f32(i & 1u), f32(i >> 1u)) * 2. - 1.;
-  o.wp = vec3f(g.cam.x + p.x * 900., 0., g.cam.z + p.y * 900.);
+  let e = select(900., 8000., g.cam.y > 0.);
+  o.wp = vec3f(g.cam.x + p.x * e, 0., g.cam.z + p.y * e);
   o.cp = g.vp * vec4f(o.wp, 1.);
   return o;
 }
+// seen from above: reflection of the sky (and the sun's glitter) by Fresnel, blended over the scene under the water
+// (premultiplied: the scene below keeps 1 - reflectance); surf where the island's ground is near
+fn above(wp: vec3f) -> vec4f {
+  let v = wp - g.cam.xyz; let d = length(v); let V = v / d; let t = g.cam.w;
+  let fl = ss(700., 30., d);
+  let s = (textureSample(tW, sR, wp.xz / 13.).ba + textureSample(tW, sR, wp.zx / 4.7 + .2).ba * .6 + textureSample(tW, sR, wp.xz / 37. + .6).ba * .8 + textureSample(tW, sR, wp.zx / 97. + .1).ba) * fl;
+  let n = normalize(vec3f(-s.x * .5, 1., -s.y * .5));
+  let F = .02 + .98 * pow(1. - sat(dot(-V, n)), 5.);
+  var R = reflect(V, n); R.y = abs(R.y) + .002;
+  let refl = sky(normalize(R));
+  let hgt = textureSampleLevel(tM, sC, wp.xz / 384. + .5, 0.).g * 12. - 10.;
+  let pat = textureSample(tW, sR, wp.xz / 7.1 + vec2f(t * .011, 0.)).r;
+  let wv = .5 + .5 * sin(hgt * 4.2 - t * 1.25 + pat * 2.5);
+  let fo = ss(-2., -.25, hgt) * ss(.3, .95, wv * (.4 + pat)) * fl * .85;
+  let ta = exp(-d * .0011);
+  let lit = (SUNA * .35 + vec3f(.35, .45, .6)) * ta + haze(V) * (1. - ta);
+  let a = F + fo * (1. - F);
+  return vec4f(min(F * (refl * ta + haze(V) * (1. - ta)) + fo * (1. - F) * lit, vec3f(40.)), a);
+}
 @fragment fn fs(i: VO) -> @location(0) vec4f {
+  if (g.cam.y > 0.) { return above(i.wp); }
   let v = i.wp - g.cam.xyz; let d = length(v); let V = v / d;
   let fl = ss(260., 60., d);
   let s = (textureSample(tW, sR, i.wp.xz / 13.).ba + textureSample(tW, sR, i.wp.zx / 4.7 + .2).ba * .7 + textureSample(tW, sR, i.wp.xz / 37. + .6).ba * .8) * fl;
@@ -747,9 +941,13 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f };
   return o;
 }
 @fragment fn fsB(i: VO) -> @location(0) vec4f {
-  let rd = normalize(i.wp - g.cam.xyz);
-  if (g.cam.y >= 0.) { return fin(daylight(rd, g.sun.xyz)); }
-  let p = g.cam.xyz + rd * 240.;
+  if (g.cam.y > 0.) { // the sky, or deep water under the surface
+    let rd = normalize(i.wp - g.cam.xyz);
+    if (rd.y >= 0.) { return fin(sky(rd)); }
+    let ts = g.cam.y / -rd.y; let ps = g.cam.xyz + rd * ts; let ta = exp(-ts * .0011);
+    return fin(fogIn(ps, normalize(vec3f(rd.x * .75, rd.y, rd.z * .75)), 400., zone(ps), g.sun.xyz) * .9 * ta + haze(rd) * (1. - ta));
+  }
+  let p = g.cam.xyz + normalize(i.wp - g.cam.xyz) * 240.;
   return fin(fog(vec3f(0.), p, zone(p)));
 }
 `;
@@ -833,6 +1031,7 @@ const W_RAYS = S_G + W_FS + /*wgsl*/`
   let rv = g.fwd.xyz + g.right.xyz * (nd.x * g.right.w) + g.up.xyz * (nd.y * g.up.w);
   let rl = length(rv); let rd = rv / rl;
   let zl = g.fwd.w / max(dp, 1e-6);
+  if (g.air.x > .5) { return vec4f(0., 0., 0., zl); }
   var tm = min(zl * rl, 120.);
   if (rd.y > 1e-4) { tm = min(tm, -g.cam.y / rd.y); }
   let ro = g.cam.xyz; let sx = g.sun.xyz; let k = kd(g.sun.w); let sgz = sg(g.sun.w);

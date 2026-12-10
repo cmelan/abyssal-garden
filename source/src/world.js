@@ -52,37 +52,52 @@ function primBuffer() {
 }
 
 // ---------------------------------------------------------------- terrain mesh from the density grid
-function buildTerrain(D) {
-  const sn = surfaceNets(D, NX, NY, NZ), nv = sn.nv, gp = sn.pos;
-  const smp = sampler3(D, NX, NY, NZ);
-  const vb = new ArrayBuffer(nv * 16), vf = new Float32Array(vb), v8 = new Int8Array(vb);
-  const wp = new Float32Array(nv * 3), wn = new Float32Array(nv * 3);
-  for (let k = 0; k < nv; k++) {
-    const x = gp[k * 3], y = gp[k * 3 + 1], z = gp[k * 3 + 2], e = 0.8;
-    let nx = smp(x - e, y, z) - smp(x + e, y, z), ny = smp(x, y - e, z) - smp(x, y + e, z), nz = smp(x, y, z - e) - smp(x, y, z + e);
+// The world grid's mesh plus the island grid's (math.js), which only has the quads the world grid leaves out. wp/wn/nv
+// are the world grid's vertices only (the generator picks from them, so its random choices don't change), iwp/iwn/inv
+// the island's.
+function buildTerrain(D, LD, LM) {
+  const own = { M: LM, x0: LX0, z0: LZ0, nx: LNX, ny: LNY, nz: LNZ };
+  const sn = surfaceNets(D, NX, NY, NZ, own), nv = sn.nv, gp = sn.pos;
+  own.loc = 1;
+  const si = surfaceNets(LD, LNX, LNY, LNZ, own);
+  // keep only the island vertices its quads use
+  const remap = new Int32Array(si.nv).fill(-1); let inv = 0;
+  for (let k = 0; k < si.ni; k++) { const v = si.idx[k]; if (remap[v] < 0) remap[v] = inv++; }
+  const smp = sampler3(D, NX, NY, NZ), lsmp = sampler3(LD, LNX, LNY, LNZ);
+  const vb = new ArrayBuffer((nv + inv) * 16), vf = new Float32Array(vb), v8 = new Int8Array(vb);
+  const wp = new Float32Array(nv * 3), wn = new Float32Array(nv * 3), iwp = new Float32Array(inv * 3), iwn = new Float32Array(inv * 3);
+  const vert = (k, x, y, z, s, gx, gz, P, N, j) => {
+    const e = 0.8;
+    let nx = s(x - e, y, z) - s(x + e, y, z), ny = s(x, y - e, z) - s(x, y + e, z), nz = s(x, y, z - e) - s(x, y, z + e);
     const l = hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
-    const X = OX + x * VS, Y = OY + y * VS, Z = OZ + z * VS;
-    wp[k * 3] = vf[k * 4] = X; wp[k * 3 + 1] = vf[k * 4 + 1] = Y; wp[k * 3 + 2] = vf[k * 4 + 2] = Z;
-    wn[k * 3] = nx; wn[k * 3 + 1] = ny; wn[k * 3 + 2] = nz;
-    v8[k * 16 + 12] = round(nx * 127); v8[k * 16 + 13] = round(ny * 127); v8[k * 16 + 14] = round(nz * 127); v8[k * 16 + 15] = 127;
-  }
-  // bucket quads into the XZ culling grid
-  const nq = sn.ni / 6, key = new Uint8Array(nq), cnt = new Uint32Array(CELLS * CELLS + 1);
+    const X = OX + (x + gx) * VS, Y = OY + y * VS, Z = OZ + (z + gz) * VS;
+    vf[k * 4] = X; vf[k * 4 + 1] = Y; vf[k * 4 + 2] = Z;
+    P[j * 3] = X; P[j * 3 + 1] = Y; P[j * 3 + 2] = Z; N[j * 3] = nx; N[j * 3 + 1] = ny; N[j * 3 + 2] = nz;
+    // island vertices: openness (rock within 2 and 4.5 m along the normal) as ambient occlusion in normal.w
+    let ao = 1;
+    if (gx) ao = clamp(0.6 * -s(x + nx * 2.7, y + ny * 2.7, z + nz * 2.7) / 2 + 0.4 * -s(x + nx * 6, y + ny * 6, z + nz * 6) / 4.5, 0.2, 1);
+    v8[k * 16 + 12] = round(nx * 127); v8[k * 16 + 13] = round(ny * 127); v8[k * 16 + 14] = round(nz * 127); v8[k * 16 + 15] = round(ao * 127);
+  };
+  for (let k = 0; k < nv; k++) vert(k, gp[k * 3], gp[k * 3 + 1], gp[k * 3 + 2], smp, 0, 0, wp, wn, k);
+  for (let k = 0; k < si.nv; k++) if (remap[k] >= 0) vert(nv + remap[k], si.pos[k * 3], si.pos[k * 3 + 1], si.pos[k * 3 + 2], lsmp, LX0, LZ0, iwp, iwn, remap[k]);
+  // all quads, bucketed into the XZ culling grid
+  const nqg = sn.ni / 6, nq = nqg + si.ni / 6, qi = (q, j) => q < nqg ? sn.idx[q * 6 + j] : nv + remap[si.idx[(q - nqg) * 6 + j]];
+  const key = new Uint8Array(nq), cnt = new Uint32Array(CELLS * CELLS + 1);
   const lo = new Float32Array(CELLS * CELLS).fill(1e9), hi = new Float32Array(CELLS * CELLS).fill(-1e9);
   for (let q = 0; q < nq; q++) {
-    const a = sn.idx[q * 6] * 3;
-    const c = clamp(floor((wp[a] - OX) / CELLW), 0, CELLS - 1) + CELLS * clamp(floor((wp[a + 2] - OZ) / CELLW), 0, CELLS - 1);
+    const a = qi(q, 0) * 4;
+    const c = clamp(floor((vf[a] - OX) / CELLW), 0, CELLS - 1) + CELLS * clamp(floor((vf[a + 2] - OZ) / CELLW), 0, CELLS - 1);
     key[q] = c; cnt[c + 1]++;
-    for (let j = 0; j < 6; j++) { const y = wp[sn.idx[q * 6 + j] * 3 + 1]; if (y < lo[c]) lo[c] = y; if (y > hi[c]) hi[c] = y; }
+    for (let j = 0; j < 6; j++) { const y = vf[qi(q, j) * 4 + 1]; if (y < lo[c]) lo[c] = y; if (y > hi[c]) hi[c] = y; }
   }
   for (let c = 0; c < CELLS * CELLS; c++) cnt[c + 1] += cnt[c];
-  const ib = new Uint32Array(sn.ni), fill = cnt.slice();
-  for (let q = 0; q < nq; q++) { const o = fill[key[q]]++ * 6; for (let j = 0; j < 6; j++) ib[o + j] = sn.idx[q * 6 + j]; }
-  return { vb, ib, nv, wp, wn, smp, start: cnt, lo, hi };
+  const ib = new Uint32Array(nq * 6), fill = cnt.slice();
+  for (let q = 0; q < nq; q++) { const o = fill[key[q]]++ * 6; for (let j = 0; j < 6; j++) ib[o + j] = qi(q, j); }
+  return { vb, ib, nv, wp, wn, smp, iwp, iwn, inv, start: cnt, lo, hi };
 }
 
 // ---------------------------------------------------------------- instance stores
-function makeWorld(D, T, flyPts, POSES) {
+function makeWorld(D, T, flyPts, POSES, I) {
   const gi = (x, y, z) => x + NX * (y + NY * z);
   const smp = T.smp;
   const Dw = (x, y, z) => smp((x - OX) / VS, (y - OY) / VS, (z - OZ) / VS);
@@ -91,11 +106,20 @@ function makeWorld(D, T, flyPts, POSES) {
   const big = Array.from({ length: nCells }, () => []), small = Array.from({ length: nCells }, () => []);
   // Medium and Low keep every 2nd / 4th leaf (but every kelp stem), made wider; the random stream is the same
   let nth = 0;
-  const leaf = (L, x, y, z, len, yaw, tilt, wid, hA, type, s1, s2, bend) => { if (type === 1 || !(nth++ % THIN)) L[cellOf(x, z)].push(x, y, z, len, yaw, tilt, type === 1 ? wid : wid * (1 + LV / 2), hA, type, s1, s2, bend); };
-  const glint = (...a) => { nth++ % THIN || glints.push(...a); };
+  // isl: inside rock the island added (the world grid's placements there are dropped, after drawing their random
+  // numbers as before, so everything else is placed exactly as without the island)
+  const lsmp = sampler3(I.LD, LNX, LNY, LNZ);
+  const isl = (x, y, z) => {
+    const gx = (x - OX) / VS - LX0, gy = (y - OY) / VS, gz = (z - OZ) / VS - LZ0;
+    if (gx < 0 || gz < 0 || gx > LNX - 1 || gz > LNZ - 1 || gy < 0 || gy > LNY - 1) return false;
+    const l = lsmp(gx, gy, gz); return l > 0.6 && l - Dw(x, y, z) > 0.6;
+  };
+  let colDrop = false;
+  const leaf = (L, x, y, z, len, yaw, tilt, wid, hA, type, s1, s2, bend) => { if ((type === 1 || !(nth++ % THIN)) && !colDrop && !isl(x, y, z)) L[cellOf(x, z)].push(x, y, z, len, yaw, tilt, type === 1 ? wid : wid * (1 + LV / 2), hA, type, s1, s2, bend); };
+  const glint = (...a) => { nth++ % THIN || colDrop || isl(a[0], a[1], a[2]) || glints.push(...a); };
   const solids = []; // per mesh id: arrays of 12 floats
   const props = Array.from({ length: 6 }, () => Array.from({ length: nCells }, () => []));
-  const solid = (mesh, x, y, z, sc, q, mat, seed, ts = 1, bob = 0) => { (mesh > 3 && mesh < 10 ? props[mesh - 4][cellOf(x, z)] : (solids[mesh] ||= [])).push(x, y, z, sc, q[0], q[1], q[2], q[3], mat, seed, ts, bob); };
+  const solid = (mesh, x, y, z, sc, q, mat, seed, ts = 1, bob = 0) => { if (!isl(x, y, z)) (mesh > 3 && mesh < 10 ? props[mesh - 4][cellOf(x, z)] : (solids[mesh] ||= [])).push(x, y, z, sc, q[0], q[1], q[2], q[3], mat, seed, ts, bob); };
   const chunks = Array.from({ length: NCHUNK }, () => Array.from({ length: nCells }, () => []));
   const glints = [];
   const rel = (i, f, r) => { const p = POSES[i]; let fx = p[3] - p[0], fz = p[5] - p[2]; const l = hypot(fx, fz); fx /= l; fz /= l; return [p[0] + fx * f - fz * r, p[2] + fz * f + fx * r]; };
@@ -133,6 +157,7 @@ function makeWorld(D, T, flyPts, POSES) {
   const nearPose = (x, z, r = 3) => { for (const p of POSES) if (hypot(x - p[0], z - p[2]) < r) return true; return false; };
   // --- kelp columns
   const column = (x, y, z, H, kind, dens = 1) => {
+    colDrop = isl(x, y + 0.8, z);
     const strands = 2 + (rnd() < 0.6) + (rnd() < 0.3), ph = rnd() * TAU, tw = rr(0.1, 0.28), sr = rr(0.2, 0.55), sc = rr(0.75, 1.25);
     const la = rnd() * TAU, lm = rr(0, 0.11), full = rr(0.55, 1.3) * dens;
     const stem = (s, h) => { const a = ph + s * TAU / strands + h * tw, r = sr * (1 - 0.6 * h / H), ln = lm * h * h / H; return [x + cos(a) * r + cos(la) * ln, z + sin(a) * r + sin(la) * ln, a]; };
@@ -149,8 +174,9 @@ function makeWorld(D, T, flyPts, POSES) {
     // light absorption footprint for the skylight bake
     const hx = round((x - OX) / VS / 2), hz = round((z - OZ) / VS / 2);
     for (let hy = floor((y - OY) / VS / 2); hy <= floor((y + H - OY) / VS / 2); hy++) {
-      if (hy >= 0 && hy < NY / 2 && hx > 0 && hx < NX / 2 - 1 && hz > 0 && hz < NZ / 2 - 1) kelpAbs[hx + NX / 2 * (hy + NY / 2 * hz)] += 0.17;
+      if (!colDrop && hy >= 0 && hy < NY / 2 && hx > 0 && hx < NX / 2 - 1 && hz > 0 && hz < NZ / 2 - 1) kelpAbs[hx + NX / 2 * (hy + NY / 2 * hz)] += 0.17;
     }
+    colDrop = false;
   };
   const KELPZ = [[-32, -5, 13, 0.85], [0, -86, 46, 1], [72, -26, 27, 0.9], [-60, -4, 11, 0.8], [0, -36, 12, 0.55], [-17, -8, 6, 0.8], [15, -8, 6, 0.8], [-4, 120, 20, 0.4], [-45, -63, 15, 0.9], [62, -26, 12, 0.9], [-100, 70, 30, 0.8], [100, 60, 30, 0.8], [-95, -90, 32, 0.8], [105, -85, 30, 0.7]];
   const NOKELP = [[-5, -106.5, 8], [4.6, -109.4, 10], [14.2, -112.3, 12], [-26, -100, 6], [-20.5, -101.7, 4.5], [-14.8, -104.5, 6], [-7.5, -107.8, 7], [4, 112, 11], [2, 4, 15], [42, 22, 12], [6, 78, 19], [-58, -16, 8], [9, -66, 9], [8, -76, 8]];
@@ -293,14 +319,15 @@ function makeWorld(D, T, flyPts, POSES) {
     const k = pickV(), x = T.wp[k], y = T.wp[k + 1], z = T.wp[k + 2], ny = T.wn[k + 1];
     if (hypot(x, z) > 172 || y > -3 || (ny > 0.8 && rnd() < 0.6) || nearFly(x, y, z, 3.5)) continue;
     const sc = (0.35 + 2.1 * pow(rnd(), 2.6)) * (ny > 0.8 ? 0.5 : 1), q = qRand();
-    chunks[(sc > 1.15 ? 3 : 0) + (rnd() * 3 | 0)][cellOf(x, z)].push(x - T.wn[k] * sc * 0.3, y - ny * sc * 0.3, z - T.wn[k + 2] * sc * 0.3, sc, q[0], q[1], q[2], q[3], 1, rnd(), sc > 1.15 ? 0 : 96, 0);
+    const ci = (sc > 1.15 ? 3 : 0) + (rnd() * 3 | 0), cs = rnd();
+    if (!isl(x, y, z)) chunks[ci][cellOf(x, z)].push(x - T.wn[k] * sc * 0.3, y - ny * sc * 0.3, z - T.wn[k + 2] * sc * 0.3, sc, q[0], q[1], q[2], q[3], 1, cs, sc > 1.15 ? 0 : 96, 0);
   }
   rseed(11);
   for (let i = 0; i < 170000; i++) { // pebbles and rubble on the sea floor
     const k = pickV(), x = T.wp[k] + rr(-0.4, 0.4), z = T.wp[k + 2] + rr(-0.4, 0.4), y = T.wp[k + 1];
     if (T.wn[k + 1] < 0.8 || hypot(x, z) > 170 || nearFly(x, y, z, 1.3)) continue;
     const sc = 0.05 + 0.3 * pow(rnd(), 2), q = qRand();
-    nth++ % THIN || chunks[6][cellOf(x, z)].push(x, y - sc * 0.25, z, sc, q[0], q[1], q[2], q[3], 1, rnd(), 44, 0);
+    if (!(nth++ % THIN)) { const cs = rnd(); if (!isl(x, y, z)) chunks[6][cellOf(x, z)].push(x, y - sc * 0.25, z, sc, q[0], q[1], q[2], q[3], 1, cs, 44, 0); }
   }
   // --- set pieces
   const gy = (x, z) => { const f = floorsAt(x, z); return f.length ? f[f.length - 2] : -45; };
@@ -310,6 +337,73 @@ function makeWorld(D, T, flyPts, POSES) {
   rseed(12);
   for (const b of [[7, 3.2, 1.3, 4], [8.4, 4.6, 1.0, 6], [9.6, 2.6, 1.5, 4], [11, 5, 1.1, 5], [8, -3.6, 1.2, 4], [12.5, 2, 1.2, 6], [9, 3.9, 0.8, 4]]) { const p = rel(3, b[0], b[1]), c = POSES[3]; let ux = (c[0] - p[0]) * 0.07, uz = (c[2] - p[1]) * 0.07; const l = hypot(ux, 1, uz); solid(b[3], p[0], gy(p[0], p[1]) - 0.1, p[1], b[2], qFromY(ux / l, 1 / l, uz / l), 4, rnd(), 1, 0); }
   for (let i = 0; i < 9; i++) { const a = rnd() * TAU; const x = -5 + cos(a) * rr(1.2, 2.6), z = -4 + sin(a) * rr(1.5, 4); solid(6, x, gy(x, z) + 0.05, z, rr(0.4, 0.9), qAxis(0, 1, 0, rnd() * 6), 4, rnd(), 1, 0); }
+
+  // --- the island: its underwater flanks dressed like the reef around it (kelp, tufts, sponges, coral, rocks), its
+  // land with tussock grass and wind-bent shrubs (in `isle`, drawn on their own), loose basalt and a ring of standing
+  // stones of the whale fluke's pale stone on the cliff plateau
+  const isle = Array.from({ length: nCells }, () => []), stones = [];
+  {
+    const iw = T.iwp, inn = T.iwn, pickI = () => ((rnd() * T.inv) | 0) * 3;
+    const S = ISLS, at = (a, b) => [ISLC[0] + S[0] * a - S[1] * b, ISLC[1] + S[1] * a + S[0] * b];
+    const ab = (x, z) => { const qx = x - ISLC[0], qz = z - ISLC[1]; return [qx * S[0] + qz * S[1], qz * S[0] - qx * S[1]]; };
+    const WY = atan2(S[1], S[0]); // the wind blows from the open sea towards the beach
+    const SP = [];
+    for (let i = 0; i < 5; i++) { const an = (i - 2) * 0.62, p = at(-22 + cos(an) * 5.5, sin(an) * 5.5); SP.push(p); }
+    const nearStone = (x, z, r) => SP.some((p) => hypot(x - p[0], z - p[1]) < r);
+    rseed(30);
+    for (let i = 0; i < 9000; i++) { // kelp on the flanks
+      const k = pickI(), x = iw[k], y = iw[k + 1], z = iw[k + 2];
+      if (y > -6 || y < -42 || inn[k + 1] < 0.6 || nearFly(x, y, z, 6) || rnd() > 0.3) continue;
+      const key = floor(x / 2.3) * 4096 + floor(z / 2.3); if (occ.has(key)) continue; occ.add(key);
+      column(x, y - 0.3, z, min(-y - rr(1.2, 4), rr(12, 34)), rnd() < 0.15 ? 2 : 0, rr(0.6, 1.1));
+    }
+    rseed(31);
+    for (let i = 0; i < 26000; i++) { // reef on the flanks
+      const k = pickI(), x = iw[k], y = iw[k + 1], z = iw[k + 2], ny = inn[k + 1], u = rnd();
+      if (y > -4 || nearFly(x, y, z, 3)) continue;
+      if (ny > 0.7 && u < 0.05) cluster(x, y, z, 8 + rnd() * 12 | 0, rnd() < 0.6 ? 2 : 4, 0.9, 2.6, 0.12, 0.24, 0.7, 2);
+      else if (ny > -0.2 && ny < 0.8 && u < 0.09) { const yaw = atan2(inn[k + 2], inn[k]); for (let j = 5 + rnd() * 6 | 0; j; j--) leaf(big, x, y, z, rr(0.5, 1.3), yaw + rr(-0.9, 0.9), rr(0.3, 1.1), rr(0.06, 0.12), 0.5, 0, rnd(), rnd(), rr(0.2, 0.6)); }
+      else if (y < -8 && ny > -0.1 && u < 0.13) {
+        const coral = ny > 0.8 || rnd() < 0.35, l = hypot(inn[k], ny + 1, inn[k + 2]), sc = coral ? rr(0.5, 1.4) : rr(0.35, 0.9);
+        solid(coral ? 7 + (rnd() * 3 | 0) : 4 + (rnd() * 3 | 0), x - inn[k] / l * 0.1 * sc, y - (ny + 1) / l * 0.1 * sc, z - inn[k + 2] / l * 0.1 * sc, sc, qMul(qFromY(inn[k] / l, (ny + 1) / l, inn[k + 2] / l), qAxis(0, 1, 0, rnd() * TAU)), coral ? 5 : 4, rnd(), 1, 0);
+      } else if (u < 0.2) { const sc = (0.35 + 1.8 * pow(rnd(), 2.6)) * (ny > 0.8 ? 0.5 : 1), q = qRand(); chunks[(sc > 1.15 ? 3 : 0) + (rnd() * 3 | 0)][cellOf(x, z)].push(x - inn[k] * sc * 0.3, y - ny * sc * 0.3, z - inn[k + 2] * sc * 0.3, sc, q[0], q[1], q[2], q[3], 1, rnd(), sc > 1.15 ? 0 : 96, 0); }
+    }
+    // tussock: a clump of long thin blades arching outwards, leaning with the wind
+    const tuss = (x, y, z, s) => {
+      for (let j = 14 + rnd() * 16 | 0; j; j--) {
+        const a = rnd() * TAU, r = rnd() * 0.16 * s, yw = rnd() < 0.35 ? WY + rr(-0.6, 0.6) : a;
+        leaf(isle, x + cos(a) * r, y - 0.06, z + sin(a) * r, rr(0.5, 1.15) * s, yw, rr(0.2, 0.95), rr(0.035, 0.06) * s, 0, 8, rnd(), rnd(), rr(0.55, 0.95));
+      }
+    };
+    // shrub: woody branches bent downwind, small dark leaves along them, densest on the lee side
+    const shrub = (x, y, z, s) => {
+      for (let b = 5 + rnd() * 5 | 0; b; b--) {
+        const yw = WY + rr(-0.8, 0.8), tl = rr(0.5, 1.15), L = rr(0.7, 1.5) * s, dx = sin(tl) * cos(yw), dy = cos(tl), dz = sin(tl) * sin(yw);
+        leaf(isle, x, y - 0.05, z, L, yw, tl, 0.045, 0, 10, rnd(), rnd(), 0.42);
+        for (let j = 16 + rnd() * 12 | 0; j; j--) {
+          const t = rr(0.2, 1) * L * 0.9, la = yw + rr(-1.6, 1.6) * (rnd() < 0.5 ? 1 : 0.4);
+          leaf(isle, x + dx * t + rr(-0.2, 0.2), y + dy * t + rr(-0.1, 0.1), z + dz * t + rr(-0.2, 0.2), rr(0.16, 0.3), la, rr(0.6, 1.6), rr(0.07, 0.11), t, 9, rnd(), rnd(), rr(0.35, 0.6));
+        }
+      }
+    };
+    rseed(32);
+    for (let i = 0; i < 60000; i++) {
+      const k = pickI(), x = iw[k] + rr(-0.6, 0.6), y = iw[k + 1], z = iw[k + 2] + rr(-0.6, 0.6), ny = inn[k + 1], u = rnd();
+      if (y < 1.2 || ny < 0.5 || nearStone(x, z, 1.6) || hypot(x - ISLE_POSE[0], z - ISLE_POSE[2]) < 1.2) continue;
+      const [a] = ab(x, z), sand = a > 27 && y < 4.5, patch = sstep(0.4, 0.62, fbm(x * 0.09, 2, z * 0.09, 3));
+      if (u < (sand ? 0.004 : 0.07) * (0.25 + 0.75 * patch) * (y > 24 ? 0.5 : 1)) tuss(x, y, z, rr(0.75, 1.3));
+      else if (u > 0.995 - 0.007 * sstep(-8, 8, a) && y > 2.5 && y < 22 && ny > 0.62 && !sand) shrub(x, y, z, rr(0.8, 1.3));
+      else if (u > 0.99 && u < 0.993) { const sc = 0.25 + 1.2 * pow(rnd(), 2.5), q = qRand(); chunks[(sc > 1 ? 3 : 0) + (rnd() * 3 | 0)][cellOf(x, z)].push(x, y + sc * 0.1, z, sc, q[0], q[1], q[2], q[3], 1, rnd(), sc > 1 ? 0 : 96, 0); }
+    }
+    // the standing stones, leaning a little, the middle one tallest
+    for (let i = 0; i < 5; i++) {
+      const p = SP[i], y = I.top(p[0], p[1]), sc = (1 - abs(i - 2) * 0.12) * rr(0.9, 1.05), [a, b] = ab(p[0], p[1]);
+      const yaw = atan2(ISLC[1] - p[1], ISLC[0] - p[0]) + PI / 2 + rr(-0.25, 0.25);
+      const q = qMul(qAxis(0, 1, 0, -yaw), qAxis(1, 0, 0, rr(-0.08, 0.08)));
+      (solids[26] ||= []).push(p[0], y - 0.5, p[1], sc, q[0], q[1], q[2], q[3], 2, 0.1 + i * 0.17, 1, 0);
+      stones.push(p[0], y - 0.5, p[1], sc);
+    }
+  }
 
   // --- bubbles
   const VENTS = [[4, -44, -3], [4.5, -44, -3.5], [-1, -44, 2], [2, -44, -1], [5.5, -44, -7], [3, -44, -9], [6, -44, -90], [8, -44, -84], [4, -44, -93], [-9, -44, 3], [5, -35, -86], [9, -37, -92], [40, -44, 20], [-56, -44, 12], [10, -44, 80], [-2, -44, 30], [0, -44, -30], [12, -44, 2], [6, -44, -2], [46, -44, 30], [-20, -44, -103], [-52, -44, -12], [4, -44, 70], [9, -44, -74], [4, -44, -78], [14, -44, 26], [26, -44, 40], [-45, -44, -64], [-55, -44, -40], [-58, -44, 22], [-40, -44, 40], [-14, -44, 45], [-1, -44, -9], [-7, -44, -6]];
@@ -361,6 +455,7 @@ function makeWorld(D, T, flyPts, POSES) {
   for (let j = 0; j < 512; j++) for (let i = 0; i < 512; i++) {
     const x = (i + 0.5) / 512 * 384 - 192, z = (j + 0.5) / 512 * 384 - 192, o = (i + 512 * j) * 4;
     gm[o] = magAt(x, z) * 255; gm[o + 2] = zoneP(x, z) * 255; gm[o + 3] = sstep(0.42, 0.6, fbm(x * 0.04, 3, z * 0.04, 3)) * 255;
+    gm[o + 1] = clamp((I.top(x, z) + 10) / 12, 0, 1) * 255; // island ground height, for the surf
   }
 
   // --- fish schools + mantas
@@ -398,7 +493,7 @@ function makeWorld(D, T, flyPts, POSES) {
   for (let i = 0; i < snow.length; i++) snow[i] = rnd();
 
   const sol = { data: [], ranges: [] }; let si = 0;
-  for (let m = 0; m < 12; m++) { const a = solids[m] || []; sol.ranges.push([si, a.length / 12]); si += a.length / 12; for (let i = 0; i < a.length; i++) sol.data.push(a[i]); }
+  for (let m = 0; m < NSOL; m++) { const a = solids[m] || []; sol.ranges.push([si, a.length / 12]); si += a.length / 12; for (let i = 0; i < a.length; i++) sol.data.push(a[i]); }
   const packC = (L) => {
     let n = 0; const start = new Uint32Array(nCells + 1);
     for (let c = 0; c < nCells; c++) { start[c] = n; n += L[c].length / 12; }
@@ -408,7 +503,7 @@ function makeWorld(D, T, flyPts, POSES) {
     for (let c = 0; c < nCells; c++) { const a = L[c]; for (let i = 0; i < a.length; i += 12) { for (let j = 0; j < 12; j++) data[k++] = a[i + j]; lo[c] = min(lo[c], a[i + 1] - 3); hi[c] = max(hi[c], a[i + 1] + 3); } }
     return { data, n, start, lo, hi };
   };
-  return { gy, glints: new Float32Array(glints), chunks: chunks.map(packC), props: props.map(packC), big: pack(big), bigF: pack(big, 2, 1.5), small: pack(small), solids: { data: new Float32Array(sol.data), ranges: sol.ranges }, bubbles: new Float32Array(bubbles), volD, gm, fish: new Float32Array(fish), mantas: new Float32Array(mantas), groupers: new Float32Array(groupers), snow };
+  return { gy, isle: pack(isle), stones, glints: new Float32Array(glints), chunks: chunks.map(packC), props: props.map(packC), big: pack(big), bigF: pack(big, 2, 1.5), small: pack(small), solids: { data: new Float32Array(sol.data), ranges: sol.ranges }, bubbles: new Float32Array(bubbles), volD, gm, fish: new Float32Array(fish), mantas: new Float32Array(mantas), groupers: new Float32Array(groupers), snow };
 }
 const fract = (x) => x - floor(x);
 
@@ -551,6 +646,13 @@ function meshShip() {
   m.sweep([[7.7, 13.2, -3.2], [7.7, 13.3, 3.6]], 0.2, 0.2, up);
   m.sweep([[-3, -Dp + 0.6, 0], [-3.2, 1, 0.2], [-3.9, 6, 1.0], [-5.2, 9.5, 2.6]], (k) => 0.74 - k * 0.1, (k) => 0.74 - k * 0.1, () => [1, 0, 0]);
   m.sweep([[Lh + 1.4, 2.6, 0], [Lh + 8, 5.2, 0.2]], 0.34, 0.34, up);
+  return m;
+}
+// standing stone: a weathered slab that thins and curls over at the top like the tip of the whale's fluke
+function meshStone() {
+  const m = new Mesh(), pts = [];
+  for (let k = 0; k <= 10; k++) { const t = k / 10; pts.push([0.9 * t * t * t, -0.8 + t * 4.9, 0.12 * sin(t * 3)]); }
+  m.sweep(pts, (k) => 1.45 - 0.95 * pow(k / 10, 1.6), (k) => 0.72 - 0.42 * k / 10, () => [0, 0, 1]);
   return m;
 }
 // manta ray: span along x (half span = 1), nose +z; aux = span coordinate for the flap animation

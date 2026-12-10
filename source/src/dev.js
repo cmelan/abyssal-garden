@@ -4,7 +4,11 @@
 //   F    fly the camera along the scripted path (FLY in main.js), one minute through the whole world
 //   B    the same flight as a benchmark: the resolution stays fixed, every frame is timed, the result is shown at the end
 //   F, B or 1-7 during a flight stop it
+//   window.abyssal: pose(x, y, z, tx, ty, tz) puts the camera there (swimming), stand(x, z, tx, ty, tz) on the island,
+//   state() reads position, walking, grounded
 {
+  window.abyssal = { pose: (...a) => { lookAt(...a); walk = grounded = 0; F[VX] = F[VY] = F[VZ] = 0; }, state: () => [F[CX], F[CY], F[CZ], walk, grounded],
+    stand: (x, z, tx, ty, tz) => { lookAt(x, islTop(x, z) + EYE, z, tx, ty, tz); walk = grounded = 1; F[VX] = F[VY] = F[VZ] = 0; F[GY] = F[CY] - EYE; } };
   const LOGN = 1 << 16, logFrame = new Float32Array(LOGN), logGpu = new Float32Array(LOGN);
   let flying = false, bench = false, last = 0, nFrame = 0, nGpu = 0;
   const stop = () => { flying = bench = false; dynT = 0; };
@@ -43,7 +47,7 @@
         const a = k / 128 * TAU, dx = cos(a), dz = sin(a), x = IX + dx * r, z = IZ + dz * r, h = islandHeight(x, z);
         if (h <= -.2 || h >= 3 || islandHeight(x + dx * 8, z + dz * 8) > -.65) continue;
         lookAt(x, h + EYE, z, x + dx * 12, 0, z + dz * 12);
-        onLand = true; F[STANCE] = EYE; F[VX] = F[VY] = F[VZ] = 0;
+        walk = grounded = 1; F[GY] = h; F[RISE] = 14; F[VX] = F[VY] = F[VZ] = 0;
         return { x, y: h, z, yaw: F[YAW] };
       }
       return null;
@@ -51,7 +55,7 @@
     fish(index = 0) {
       stop(); const p = new Float32Array(3); grouperWorldPosition(index, F[TIME], p);
       lookAt(p[0] - 3, p[1] + .8, p[2] - 2, p[0], p[1], p[2]);
-      onLand = false; F[STANCE] = CR; return Array.from(p);
+      walk = grounded = 0; return Array.from(p);
     },
     action: () => fishing.action(),
     state: () => ({ state: fishing.state, eligible: fishing.eligible, selected: fishing.selected, progress: fishing.progress, snapshot: { ...fishingSnapshot }, menu }),

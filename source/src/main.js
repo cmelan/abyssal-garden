@@ -42,7 +42,7 @@ const tex = (w, h, format, usage, o = {}) => device.createTexture({ size: [w, h,
 const sRep = device.createSampler({ addressModeU: 'repeat', addressModeV: 'repeat', magFilter: 'linear', minFilter: 'linear', mipmapFilter: 'linear', maxAnisotropy: LV > 1 ? 1 : 8 });
 const sClamp = device.createSampler({ magFilter: 'linear', minFilter: 'linear' });
 const sCmp = device.createSampler({ compare: 'less-equal', magFilter: 'linear', minFilter: 'linear' });
-const tShadow = tex(SHADOW, SHADOW, DEPTH, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING);
+const tShadow = tex(SHADOW, SHADOW, DEPTH, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING), tShadowI = tex(SHADOW / 2, SHADOW / 2, DEPTH, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING);
 const tDummy = tex(1, 1, DEPTH, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING);
 const tWater = tex(WATER, WATER, HDR, TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING, { mips: 5 });
 const tDetail = tex(1024, 1024, 'rgba8unorm', TU.RENDER_ATTACHMENT | TU.TEXTURE_BINDING, { mips: 11 });
@@ -50,8 +50,9 @@ const tVol = tex(NX / 2, NY / 2, 'rg8unorm', TU.TEXTURE_BINDING | TU.COPY_DST, {
 const tMap = tex(512, 512, 'rgba8unorm', TU.TEXTURE_BINDING | TU.COPY_DST);
 const tShelf = tex(IN, IN, 'rgba8unorm', TU.TEXTURE_BINDING | TU.COPY_DST);
 
-const UB = new Float32Array(60), UBS = new Float32Array(60);
-const ubo = device.createBuffer({ size: 240, usage: BU.UNIFORM | BU.COPY_DST }), uboS = device.createBuffer({ size: 240, usage: BU.UNIFORM | BU.COPY_DST });
+// scene uniforms (G in shaders.js); UBS / UBI: the same for baking the world's and the island's shadow maps
+const UB = new Float32Array(84), UBS = new Float32Array(84), UBI = new Float32Array(84);
+const ubu = () => device.createBuffer({ size: 336, usage: BU.UNIFORM | BU.COPY_DST }), ubo = ubu(), uboS = ubu(), uboI = ubu();
 const WT = new Float32Array(4), uboW = device.createBuffer({ size: 16, usage: BU.UNIFORM | BU.COPY_DST });
 
 const VF = SS.VERTEX | SS.FRAGMENT;
@@ -60,12 +61,13 @@ const bgl0 = device.createBindGroupLayout({ entries: [
   { binding: 1, visibility: VF, sampler: {} }, { binding: 2, visibility: VF, sampler: {} }, { binding: 3, visibility: VF, sampler: { type: 'comparison' } },
   { binding: 4, visibility: VF, texture: { sampleType: 'depth' } },
   { binding: 5, visibility: VF, texture: {} }, { binding: 6, visibility: VF, texture: {} },
-  { binding: 7, visibility: VF, texture: { viewDimension: '3d' } }, { binding: 8, visibility: VF, texture: {} }, { binding: 9, visibility: SS.FRAGMENT, texture: {} }] });
-const mkBG0 = (u, sh) => device.createBindGroup({ layout: bgl0, entries: [
+  { binding: 7, visibility: VF, texture: { viewDimension: '3d' } }, { binding: 8, visibility: VF, texture: {} }, { binding: 9, visibility: VF, texture: { sampleType: 'depth' } },
+  { binding: 10, visibility: SS.FRAGMENT, texture: {} }] });
+const mkBG0 = (u, sh, shI = sh) => device.createBindGroup({ layout: bgl0, entries: [{ binding: 9, resource: shI.createView() },
   { binding: 0, resource: { buffer: u } }, { binding: 1, resource: sRep }, { binding: 2, resource: sClamp }, { binding: 3, resource: sCmp },
   { binding: 4, resource: sh.createView() }, { binding: 5, resource: tWater.createView() }, { binding: 6, resource: tDetail.createView() },
-  { binding: 7, resource: tVol.createView() }, { binding: 8, resource: tMap.createView() }, { binding: 9, resource: tShelf.createView() }] });
-const bg0 = mkBG0(ubo, tShadow), bg0s = mkBG0(uboS, tDummy);
+  { binding: 7, resource: tVol.createView() }, { binding: 8, resource: tMap.createView() }, { binding: 10, resource: tShelf.createView() }] });
+const bg0 = mkBG0(ubo, tShadow, tShadowI), bg0s = mkBG0(uboS, tDummy), bg0i = mkBG0(uboI, tDummy);
 const pl0 = device.createPipelineLayout({ bindGroupLayouts: [bgl0] });
 
 const bglBlit = device.createBindGroupLayout({ entries: [{ binding: 0, visibility: SS.FRAGMENT, texture: {} }, { binding: 1, visibility: SS.FRAGMENT, sampler: {} }] });
@@ -91,7 +93,7 @@ const scenePipe = (m, vsE, fsE, buffers, o = {}) => device.createRenderPipeline(
   vertex: { module: m, entryPoint: vsE, buffers, constants: o.constants },
   fragment: { module: m, entryPoint: fsE, targets: [{ format: HDR, blend: o.blend }] },
   primitive: { topology: o.strip ? 'triangle-strip' : 'triangle-list', cullMode: o.cull || 'none' },
-  depthStencil: { format: DEPTH, depthWriteEnabled: !o.blend, depthCompare: 'greater' }, multisample: { count: AA } });
+  depthStencil: { format: DEPTH, depthWriteEnabled: o.dw || !o.blend, depthCompare: 'greater' }, multisample: { count: AA } });
 const shadowPipe = (m, vsE, buffers, o = {}) => device.createRenderPipeline({ layout: pl0,
   vertex: { module: m, entryPoint: vsE, buffers, constants: o.constants },
   primitive: { topology: o.strip ? 'triangle-strip' : 'triangle-list', cullMode: o.cull || 'none' },
@@ -108,7 +110,9 @@ const pLeafF = scenePipe(mLeaf, 'vs', 'fs', [ibLeaf], { strip: true, constants: 
 const pFish = scenePipe(mAnim, 'vsFish', 'fsFish', [vbSolid, ibAnim]);
 const pGrouper = scenePipe(mAnim, 'vsGrouper', 'fsGrouper', [vbSolid, ibGrouper]);
 const pManta = scenePipe(mAnim, 'vsManta', 'fsManta', [vbSolid, ibAnim]);
-const pSurf = scenePipe(mSurf, 'vs', 'fs', [], { strip: true }), pBack = scenePipe(mSurf, 'vsB', 'fsB', [], { strip: true });
+// the surface blends (seen from above it lets the scene under it through) but still writes depth for the shafts
+const PRE = { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } };
+const pSurf = scenePipe(mSurf, 'vs', 'fs', [], { strip: true, blend: PRE, dw: true }), pBack = scenePipe(mSurf, 'vsB', 'fsB', [], { strip: true });
 const pBub = scenePipe(mSpr, 'vsBub', 'fsBub', [ibBub], { strip: true, blend: { color: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' }, alpha: { srcFactor: 'one', dstFactor: 'one-minus-src-alpha' } } });
 const ADD = { color: { srcFactor: 'one', dstFactor: 'one' }, alpha: { srcFactor: 'one', dstFactor: 'one' } };
 const pSnow = scenePipe(mSpr, 'vsSnow', 'fsSnow', [ibSnow], { strip: true, blend: ADD });
@@ -143,6 +147,22 @@ const SUN = (() => { const v = [0.27, 1, -0.24], l = hypot(...v); return v.map((
   UBS[32] = 0; UBS[33] = -20; UBS[34] = 0; UBS[35] = 0; UBS[58] = 1;
   Q.writeBuffer(uboS, 0, UBS);
 }
+// Above the water the sun is low and golden (24° up, from the island's arch side, so the cliffs and the stones on
+// their plateau catch it side-on): its own shadow map, 120 m across the island
+const SUNI = (() => { const h = [ISLS[0] * 0.4 - ISLS[1] * 0.92, ISLS[1] * 0.4 + ISLS[0] * 0.92], e = 0.42, l = hypot(...h); return [h[0] / l * cos(e), sin(e), h[1] / l * cos(e)]; })();
+{
+  const L = SUNI, lr = [L[2], 0, -L[0]], ll = hypot(...lr); lr[0] /= ll; lr[2] /= ll;
+  const lu = [L[1] * lr[2] - L[2] * lr[1], L[2] * lr[0] - L[0] * lr[2], L[0] * lr[1] - L[1] * lr[0]];
+  const R = 60, d0 = -110, d1 = 110, C = [ISLC[0], 6, ISLC[1]], m = UBI, dot = (a) => a[0] * C[0] + a[1] * C[1] + a[2] * C[2];
+  m[0] = lr[0] / R; m[4] = lr[1] / R; m[8] = lr[2] / R; m[12] = -dot(lr) / R;
+  m[1] = lu[0] / R; m[5] = lu[1] / R; m[9] = lu[2] / R; m[13] = -dot(lu) / R;
+  m[2] = -L[0] / (d1 - d0); m[6] = -L[1] / (d1 - d0); m[10] = -L[2] / (d1 - d0); m[14] = (d1 + dot(L)) / (d1 - d0);
+  m[3] = 0; m[7] = 0; m[11] = 0; m[15] = 1;
+  for (let i = 0; i < 16; i++) { UBI[16 + i] = m[i]; UB[60 + i] = m[i]; }
+  for (let i = 0; i < 3; i++) { UB[76 + i] = UBI[48 + i] = SUNI[i]; }
+  UBI[32] = C[0]; UBI[33] = C[1]; UBI[34] = C[2]; UBI[58] = 1;
+  Q.writeBuffer(uboI, 0, UBI);
+}
 
 // ---------------------------------------------------------------- world generation
 await say('Sculpting the seabed…', 0.25, 1200);
@@ -150,9 +170,9 @@ await say('Sculpting the seabed…', 0.25, 1200);
 keep('abyssalLoad', 1);
 addEventListener('pagehide', () => keep('abyssalLoad', ''));
 let D;
+const mDens = mod(W_DENS), prims = primBuffer();
 {
-  const prims = primBuffer();
-  const m = mod(W_DENS), p = device.createComputePipeline({ layout: 'auto', compute: { module: m, entryPoint: 'main' } });
+  const m = mDens, p = device.createComputePipeline({ layout: 'auto', compute: { module: m, entryPoint: 'main' } });
   const size = NX * NY * NZ * 4;
   const u = new ArrayBuffer(48), uu = new Uint32Array(u), uf = new Float32Array(u);
   uu[0] = NX; uu[1] = NY; uu[2] = NZ; uf[4] = OX; uf[5] = OY; uf[6] = OZ; uf[7] = VS;
@@ -175,6 +195,57 @@ let D;
   for (let k = 1; k; L.reverse()) { k = 0; for (const i of L) if (!R[i] && O.some((o) => R[i + o])) R[i] = k = 1; }
   for (const i of L) if (!R[i]) D[i] = -D[i];
 }
+// The island grid (LX0.. in math.js): the GPU evaluates the world density with the island added and flags the voxels
+// the island changes. Every other voxel is copied from the world grid, so both grids agree exactly there and their
+// meshes join without a seam. LM marks the voxels (flagged ones grown by 3) whose quads the island grid meshes.
+const LN = LNX * LNY * LNZ;
+let LD = new Float32Array(LN), LM = new Uint8Array(LN);
+{
+  const p = device.createComputePipeline({ layout: 'auto', compute: { module: mDens, entryPoint: 'mainI' } });
+  const size = LN * 8;
+  const u = new ArrayBuffer(48), uu = new Uint32Array(u), uf = new Float32Array(u);
+  uu[0] = LNX; uu[1] = LNY; uu[2] = LNZ; uf[4] = OX + LX0 * VS; uf[5] = OY; uf[6] = OZ + LZ0 * VS; uf[7] = VS;
+  uu[8] = MESAS.length; uu[9] = ARCHES.length; uu[10] = HOLES.length; uu[11] = CLEARS.length;
+  const bu = buf(new Uint8Array(u), BU.UNIFORM), bp = buf(prims, BU.STORAGE);
+  const bd = device.createBuffer({ size, usage: BU.STORAGE | BU.COPY_SRC }), br = device.createBuffer({ size, usage: BU.MAP_READ | BU.COPY_DST });
+  const bg = device.createBindGroup({ layout: p.getBindGroupLayout(0), entries: [{ binding: 0, resource: { buffer: bu } }, { binding: 2, resource: { buffer: bp } }, { binding: 3, resource: { buffer: bd } }] });
+  const e = device.createCommandEncoder(), c = e.beginComputePass();
+  c.setPipeline(p); c.setBindGroup(0, bg); c.dispatchWorkgroups(LNX / 4, LNY / 4, LNZ / 4); c.end();
+  e.copyBufferToBuffer(bd, 0, br, 0, size);
+  Q.submit([e.finish()]);
+  await br.mapAsync(GPUMapMode.READ);
+  const V = new Float32Array(br.getMappedRange());
+  const A = new Uint8Array(LN);
+  for (let z = 0, i = 0; z < LNZ; z++) for (let y = 0; y < LNY; y++) for (let x = 0; x < LNX; x++, i++) {
+    if (V[i * 2 + 1] || y >= NY) { LD[i] = V[i * 2]; A[i] = V[i * 2 + 1]; } else LD[i] = D[LX0 + x + NX * (y + NY * (LZ0 + z))];
+  }
+  br.unmap(); br.destroy(); bd.destroy();
+  // the same speck removal as the world grid, for the voxels the island changed
+  const S = LNX * LNY, R = new Uint8Array(LN), O = [1, -1, LNX, -LNX, S, -S], b = new Uint8Array(LNX), L = [];
+  for (let i = 0; i < LN;) { b.fill(1); for (let y = 0; y < LNY; y++) for (let x = 0; x < LNX; x++, i++) if (LD[i] <= 0) b[x] = 0; else if (b[x]) R[i] = 1; else L.push(i); }
+  for (let k = 1; k; L.reverse()) { k = 0; for (const i of L) if (!R[i] && O.some((o) => R[i + o])) R[i] = k = 1; }
+  for (const i of L) if (!R[i] && A[i]) LD[i] = -LD[i];
+  // grow the flagged voxels by 3 along each axis
+  const grow = (src, dst, st, n) => { for (let i = 0; i < LN; i++) { const c = (i / st | 0) % n; let v = 0; for (let k = -3; k <= 3 && !v; k++) if (c + k >= 0 && c + k < n) v = src[i + k * st]; dst[i] = v; } };
+  const T2 = new Uint8Array(LN); grow(A, LM, 1, LNX); grow(LM, T2, LNX, LNY); grow(T2, LM, S, LNZ);
+}
+// island collision: distance to the rock in 1/127 m like CG, over the whole island grid (~3.7 MB)
+const LC = new Int8Array(LN);
+for (let i = 0; i < LN; i++) LC[i] = LD[i] > 0 ? 127 : -127; // kept on the outermost layer
+for (let z = 1; z < LNZ - 1; z++) for (let y = 1; y < LNY - 1; y++) for (let x = 1, i = 1 + LNX * (y + LNY * z); x < LNX - 1; x++, i++) {
+  const gx = LD[i + 1] - LD[i - 1], gy = LD[i + LNX] - LD[i - LNX], gz = LD[i + LNX * LNY] - LD[i - LNX * LNY], l = sqrt(gx * gx + gy * gy + gz * gz) / 1.5;
+  LC[i] = round(clamp(LD[i] / max(l, 0.05), -1, 1) * 127);
+}
+// height of the island's top surface per column (y), for the beach foam and the island viewpoint
+const LH = new Float32Array(LNX * LNZ).fill(-60);
+for (let z = 0; z < LNZ; z++) for (let x = 0; x < LNX; x++) for (let y = LNY - 2; y >= 0; y--) {
+  const i = x + LNX * (y + LNY * z), d = LD[i], da = LD[i + LNX];
+  if (d > 0 && da <= 0) { LH[x + LNX * z] = OY + (y + d / (d - da)) * VS; break; }
+}
+// island viewpoint (key 7): above the beach, looking along the shore to the sea arch
+const isl2w = (a, b) => [ISLC[0] + ISLS[0] * a - ISLS[1] * b, ISLC[1] + ISLS[1] * a + ISLS[0] * b];
+const ISLE_POSE = ((p, t) => [p[0], 0, p[1], t[0], 3, t[1]])(isl2w(30, 20), isl2w(4, 46));
+const islTop = (x, z) => { const ix = round((x - OX) / VS) - LX0, iz = round((z - OZ) / VS) - LZ0; return ix >= 0 && ix < LNX && iz >= 0 && iz < LNZ ? LH[ix + LNX * iz] : -60; };
 // Distance to the rock for collide(), in 1/127 m (> 0 in rock, clamped to ±1 m), kept only in the 4x4x4-voxel
 // bricks near the surface within the camera's reach (~2 MB). CI per brick: 0 all water, 1 all rock, n brick n-2 in CG.
 const CO = 52, CN = 102, CI = new Uint16Array(CN * CN * NY / 4);
@@ -195,7 +266,7 @@ let CG = new Int8Array(64 * 65534);
   CG = CG.slice(0, n * 64);
 }
 await say('Carving canyons…', 0.32, 400);
-const T = buildTerrain(D);
+const T = buildTerrain(D, LD, LM);
 
 // preset viewpoints (position, look-at), keys 1-6; the world generator dresses the scene around them
 const POSES = [
@@ -238,7 +309,7 @@ const FLYN = FLY.length / 6, FLYT = 60, LUTN = 1024, flyLUT = new Float32Array(L
 const flyPts = [];
 // per-frame float state lives in one preallocated array, so the frame loop allocates no heap numbers
 const F = new Float64Array(32), P6 = new Float64Array(6);
-const CX = 0, CY = 1, CZ = 2, YAW = 3, PIT = 4, FX = 5, FY = 6, FZ = 7, RX = 8, RZ = 9, UX = 10, UY = 11, UZ = 12, VX = 13, VY = 14, VZ = 15, TIME = 16, FLT = 17, LAST = 18, GPU = 19, HUDT = 20, SPL = 21, MX = 22, MY = 23, MZ = 24, STANCE = 25;
+const CX = 0, CY = 1, CZ = 2, YAW = 3, PIT = 4, FX = 5, FY = 6, FZ = 7, RX = 8, RZ = 9, UX = 10, UY = 11, UZ = 12, VX = 13, VY = 14, VZ = 15, TIME = 16, FLT = 17, LAST = 18, GPU = 19, HUDT = 20, SPL = 21, MX = 22, MY = 23, MZ = 24, RISE = 25, GY = 26;
 // aim the camera from P6 = position + look-at point
 function aim() {
   const dx = P6[3] - P6[0], dy = P6[4] - P6[1], dz = P6[5] - P6[2];
@@ -271,9 +342,20 @@ for (let t = 0; t <= FLYT; t += 0.1) { F[FLT] = t; flyAt(); flyPts.push([F[CX], 
 for (const p of POSES) flyPts.push([p[0], -40, p[2]]);
 
 await say('Growing kelp…', 0.73, 2500);
-const Wd = makeWorld(D, T, flyPts, POSES);
+ISLE_POSE[1] = islTop(ISLE_POSE[0], ISLE_POSE[2]) + 1.7;
+const Wd = makeWorld(D, T, flyPts, POSES, { LD, top: islTop });
 for (const p of POSES) p[1] += Wd.gy(p[0], p[2]);
-D = Wd.gy = T.smp = null; // with gy goes the generator's working memory (about 200 MB)
+D = Wd.gy = T.smp = LD = LM = null;
+// the standing stones are solid too: capsules into the island collision grid
+for (let k = 0; k < Wd.stones.length; k += 4) {
+  const [sx, sy, sz, sc] = Wd.stones.slice(k, k + 4), r = 0.55 * sc, y1 = sy + 4.2 * sc;
+  for (let z = -3; z <= 3; z++) for (let x = -3; x <= 3; x++) for (let y = -1; y < 9 * sc; y++) {
+    const gx = round((sx - OX) / VS) - LX0 + x, gz = round((sz - OZ) / VS) - LZ0 + z, gy = round((sy - OY) / VS) + y;
+    const px = OX + (gx + LX0) * VS - sx, py = OY + gy * VS, pz = OZ + (gz + LZ0) * VS - sz, i = gx + LNX * (gy + LNY * gz);
+    const dc = r - hypot(px, pz, max(py - y1, sy - py, 0));
+    LC[i] = max(LC[i], round(clamp(dc, -1, 1) * 127));
+  }
+} // with gy goes the generator's working memory (about 200 MB)
 
 await say('Building set pieces…', 0.94, 1200);
 // mesh ids: 0-3 boulders, 4-6 sponges, 7-8 coral, 9 tube sponge, 10 whale fluke, 11 ship, 12 manta, 13 fish,
@@ -284,7 +366,8 @@ const meshes = [meshChunk(1, 3), meshChunk(7, 3), meshChunk(13, 3), meshChunk(22
   meshLathe([[0, 0, 0.5], [0.5, 0, 0.7], [0.72, 0.18, 1], [0.74, 0.38, 1], [0.62, 0.5, 0.9], [0.48, 0.42, 0.45], [0.4, 0.2, 0.15], [0, 0.14, 0.06]], 18, 0.25, 10),
   meshCoral(0), meshCoral(1), meshTubes()].map((m) => m.build());
 meshes.push(meshFluke(), meshShip().build(), meshManta().build(), meshFish().build(),
-  meshChunk(3).build(), meshChunk(11).build(), meshChunk(29).build(), meshChunk(5, 3).build(), meshChunk(17, 3).build(), meshChunk(41, 3).build(), meshChunk(9, 1).build(), meshCoral(0, 1).build(), meshCoral(1, 1).build(), meshChunk(5, 2, 1).build(), meshChunk(17, 2, 1).build(), meshChunk(41, 2, 1).build());
+  meshChunk(3).build(), meshChunk(11).build(), meshChunk(29).build(), meshChunk(5, 3).build(), meshChunk(17, 3).build(), meshChunk(41, 3).build(), meshChunk(9, 1).build(), meshCoral(0, 1).build(), meshCoral(1, 1).build(), meshChunk(5, 2, 1).build(), meshChunk(17, 2, 1).build(), meshChunk(41, 2, 1).build(),
+  meshStone().build());
 let nV = 0, nI = 0;
 for (const m of meshes) { m.v0 = nV; m.i0 = nI; nV += m.nv; nI += m.ib.length; }
 const allV = new Uint8Array(nV * 16), allI = new Uint32Array(nI);
@@ -296,7 +379,7 @@ const nSolid = Wd.solids.data.length / 12;
 const solidData = new Float32Array((nSolid + 1) * 12); solidData.set(Wd.solids.data); solidData.set([0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1, 0], nSolid * 12);
 const ibSolids = buf(solidData, BU.VERTEX);
 const ibChunk = Wd.chunks.map((c) => buf(c.data, BU.VERTEX)), ibProp = Wd.props.map((c) => buf(c.data, BU.VERTEX));
-const ibBig = buf(new Uint8Array(Wd.big.buf), BU.VERTEX), ibBigF = buf(new Uint8Array(Wd.bigF.buf), BU.VERTEX), ibSmall = buf(new Uint8Array(Wd.small.buf), BU.VERTEX);
+const ibIsle = buf(new Uint8Array(Wd.isle.buf), BU.VERTEX), ibBig = buf(new Uint8Array(Wd.big.buf), BU.VERTEX), ibBigF = buf(new Uint8Array(Wd.bigF.buf), BU.VERTEX), ibSmall = buf(new Uint8Array(Wd.small.buf), BU.VERTEX);
 const ibFish = buf(Wd.fish, BU.VERTEX), ibManta = buf(Wd.mantas, BU.VERTEX), ibGroupers = buf(Wd.groupers, BU.VERTEX), ibBubbles = buf(Wd.bubbles, BU.VERTEX), ibSnowB = buf(Wd.snow, BU.VERTEX);
 const ibGl = buf(Wd.glints, BU.VERTEX), nGl = Wd.glints.length / 8;
 const nFish = Wd.fish.length / 8, nManta = Wd.mantas.length / 8, nBub = Wd.bubbles.length / 8, nSnow = Wd.snow.length / 4;
@@ -340,17 +423,27 @@ function drawIsland(r, shadow) {
   r.setVertexBuffer(0, vbTerrain); r.setVertexBuffer(1, ibSolids); r.setIndexBuffer(ibTerrain, 'uint32');
   r.drawIndexed(T.ib.length, 1, 0, 0, nSolid);
   r.setPipeline(pSolidSh); r.setVertexBuffer(0, vbMesh); r.setIndexBuffer(ibMesh, 'uint32');
-  for (let i = 0; i < 12; i++) { const g = Wd.solids.ranges[i]; if (g[1]) r.drawIndexed(meshes[i].ib.length, g[1], meshes[i].i0, meshes[i].v0, g[0]); }
+  for (let i = 0; i < NSOL; i++) { const g = Wd.solids.ranges[i]; if (g[1]) r.drawIndexed(meshes[i].ib.length, g[1], meshes[i].i0, meshes[i].v0, g[0]); }
   // small rocks, sponges and corals (~35M triangles) only on High: too much for a phone's driver
   if (!LV) for (let i = 0; i < NCHUNK; i++) { r.setVertexBuffer(1, ibChunk[i]); r.drawIndexed(meshes[14 + i].ib.length, Wd.chunks[i].n, meshes[14 + i].i0, meshes[14 + i].v0, 0); }
   if (!LV) for (let i = 0; i < 6; i++) if (Wd.props[i].n) { r.setVertexBuffer(1, ibProp[i]); r.drawIndexed(meshes[4 + i].ib.length, Wd.props[i].n, meshes[4 + i].i0, meshes[4 + i].v0, 0); }
   r.setPipeline(pLeafSh); r.setVertexBuffer(0, ibBig); r.draw(6, Wd.big.n);
   drawIsland(r, true);
+  r.setVertexBuffer(0, ibIsle); r.draw(6, Wd.isle.n);
+  r.end();
+  // the island's shadow map: terrain, standing stones, grass and shrubs
+  r = e.beginRenderPass({ colorAttachments: [], depthStencilAttachment: { view: tShadowI.createView(), depthClearValue: 1, depthLoadOp: 'clear', depthStoreOp: 'store' } });
+  r.setBindGroup(0, bg0i);
+  r.setPipeline(pTerrSh); r.setVertexBuffer(0, vbTerrain); r.setVertexBuffer(1, ibSolids); r.setIndexBuffer(ibTerrain, 'uint32');
+  r.drawIndexed(T.ib.length, 1, 0, 0, nSolid);
+  r.setPipeline(pSolidSh); r.setVertexBuffer(0, vbMesh); r.setIndexBuffer(ibMesh, 'uint32');
+  { const g = Wd.solids.ranges[26]; r.drawIndexed(meshes[26].ib.length, g[1], meshes[26].i0, meshes[26].v0, g[0]); }
+  r.setPipeline(pLeafSh); r.setVertexBuffer(0, ibIsle); r.draw(6, Wd.isle.n);
   r.end();
   Q.submit([e.finish()]);
 }
 // the GPU has its own copies now: let go of the generator's (about 300 MB)
-for (const o of [Wd.big, Wd.bigF, Wd.small, ...Wd.chunks, ...Wd.props]) o.buf = o.data = 0;
+for (const o of [Wd.big, Wd.bigF, Wd.small, Wd.isle, ...Wd.chunks, ...Wd.props]) o.buf = o.data = 0;
 Wd.glints = Wd.volD = Wd.gm = T.vb = T.ib = T.wp = T.wn = 0;
 
 // ---------------------------------------------------------------- render targets (rebuilt on resize)
@@ -416,7 +509,7 @@ if (hasTS) {
 // ---------------------------------------------------------------- frame
 let hud = false;
 let kf = 0, kb = 0, kl = 0, kr = 0, ku = 0, kd = 0, ks = 0, mdx = 0, mdy = 0, lkx = 0, lky = 0, l2x = 0, l2y = 0, hN = 0, hMax = 0, hMin = 1e9, hPer = 1e9, hLate = 0, hTot = 0, tId = -1, tN = 0, tx0 = 0, ty0 = 0, tx = 0, ty = 0;
-const TANH = 0.6, NEAR = 0.1, EXPO = 0.62, RAYS = 0.54;
+const TANH = 0.6, NEAR = 0.1, EXPO = 0.62, RAYS = 0.54, EXPO_AIR = 0.5;
 const submitList = [null];
 const rowOrd = new Uint8Array(CELLS);
 let seenFishingState = 'READY';
@@ -498,8 +591,8 @@ function render() {
   const zx = cx - PURPLE[0], zz = cz - PURPLE[1]; let zt = (44 - sqrt(zx * zx + zz * zz)) / 18; zt = zt < 0 ? 0 : zt > 1 ? 1 : zt;
   m[51] = zt * zt * (3 - 2 * zt);
   let ek = (-cy - 8) / 26; ek = ek < 0 ? 0 : ek > 1 ? 1 : ek;
-  const above = sstep(-.75, 0, cy);
-  m[56] = mix(EXPO * (0.6 + 0.4 * ek), .56, sstep(-.35, .75, cy)); m[57] = RAYS * (1 - above); m[58] = det;
+  const air = cy > 0;
+  m[56] = air ? EXPO_AIR : EXPO * (0.6 + 0.4 * ek); m[57] = RAYS; m[58] = det; m[80] = air ? 1 : 0;
   Q.writeBuffer(ubo, 0, UB);
   WT[0] = F[TIME]; Q.writeBuffer(uboW, 0, WT);
 
@@ -515,44 +608,44 @@ function render() {
   // scene
   r = e.beginRenderPass(passScene);
   r.setBindGroup(0, bg0);
-  // From air the opaque surface represents the submerged reef. Keep its original
-  // geometry (including the surface pillar), collision and shadow bake underwater.
-  if (cy < 0) {
-    r.setPipeline(pTerrain); r.setVertexBuffer(0, vbTerrain); r.setVertexBuffer(1, ibSolids); r.setIndexBuffer(ibTerrain, 'uint32');
-    drawCells(r, T.start, T.lo, T.hi, 1.5, 1, 0, 0, 240);
-    r.setPipeline(pSolid); r.setVertexBuffer(0, vbMesh); r.setIndexBuffer(ibMesh, 'uint32');
-    for (let i = 0; i < 12; i++) { const g = Wd.solids.ranges[i]; if (g[1]) r.drawIndexed(meshes[i].ib.length, g[1], meshes[i].i0, meshes[i].v0, g[0]); }
-    for (let i = 0; i < NCHUNK; i++) {
-      const c = Wd.chunks[i], big = i > 2 && i < 6; r.setVertexBuffer(1, ibChunk[i]);
-      drawCells(r, c.start, c.lo, c.hi, 3, meshes[14 + i], 0, 0, i > 5 ? 30 : big ? 40 : 96);
-      if (big) drawCells(r, c.start, c.lo, c.hi, 3, meshes[20 + i], 0, 40, 150);
-    }
-    for (let i = 0; i < 6; i++) {
-      const lod = i === 3 || i === 4; r.setVertexBuffer(1, ibProp[i]);
-      drawCells(r, Wd.props[i].start, Wd.props[i].lo, Wd.props[i].hi, 3, meshes[4 + i], 0, 0, lod ? 6 : 110);
-      if (lod) drawCells(r, Wd.props[i].start, Wd.props[i].lo, Wd.props[i].hi, 3, meshes[18 + i], 0, 6, 110);
-    }
-    r.setPipeline(pManta); r.setVertexBuffer(1, ibManta); r.drawIndexed(MANTA.ib.length, nManta, MANTA.i0, MANTA.v0, 0);
-    r.setPipeline(pFish); r.setVertexBuffer(1, ibFish); r.drawIndexed(FISH.ib.length, nFish, FISH.i0, FISH.v0, 0);
-    // kelp and plants: 9-row blades up close, 5 rows mid-range, a decimated set far away
-    r.setPipeline(pLeaf); r.setVertexBuffer(0, ibBig); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 18, 0, 24);
-    r.setPipeline(pLeaf5); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 10, 24, 58);
-    r.setPipeline(pLeafF); r.setVertexBuffer(0, ibBigF); drawCells(r, Wd.bigF.start, Wd.bigF.lo, Wd.bigF.hi, 5, false, 6, 58, 150);
-    r.setPipeline(pLeafS); r.setVertexBuffer(0, ibSmall); drawCells(r, Wd.small.start, Wd.small.lo, Wd.small.hi, 1.5, false, 6, 0, 70);
+  r.setPipeline(pTerrain); r.setVertexBuffer(0, vbTerrain); r.setVertexBuffer(1, ibSolids); r.setIndexBuffer(ibTerrain, 'uint32');
+  drawCells(r, T.start, T.lo, T.hi, 1.5, 1, 0, 0, 240);
+  r.setPipeline(pSolid); r.setVertexBuffer(0, vbMesh); r.setIndexBuffer(ibMesh, 'uint32');
+  for (let i = 0; i < NSOL; i++) { const g = Wd.solids.ranges[i]; if (g[1]) r.drawIndexed(meshes[i].ib.length, g[1], meshes[i].i0, meshes[i].v0, g[0]); }
+  for (let i = 0; i < NCHUNK; i++) {
+    const c = Wd.chunks[i], big = i > 2 && i < 6; r.setVertexBuffer(1, ibChunk[i]);
+    drawCells(r, c.start, c.lo, c.hi, 3, meshes[14 + i], 0, 0, i > 5 ? 30 : big ? 40 : 96);
+    if (big) drawCells(r, c.start, c.lo, c.hi, 3, meshes[20 + i], 0, 40, 150);
   }
+  for (let i = 0; i < 6; i++) {
+    const lod = i === 3 || i === 4; r.setVertexBuffer(1, ibProp[i]);
+    drawCells(r, Wd.props[i].start, Wd.props[i].lo, Wd.props[i].hi, 3, meshes[4 + i], 0, 0, lod ? 6 : 110);
+    if (lod) drawCells(r, Wd.props[i].start, Wd.props[i].lo, Wd.props[i].hi, 3, meshes[18 + i], 0, 6, 110);
+  }
+  r.setPipeline(pManta); r.setVertexBuffer(1, ibManta); r.drawIndexed(MANTA.ib.length, nManta, MANTA.i0, MANTA.v0, 0);
+  r.setPipeline(pFish); r.setVertexBuffer(1, ibFish); r.drawIndexed(FISH.ib.length, nFish, FISH.i0, FISH.v0, 0);
   r.setPipeline(pGrouper); r.setVertexBuffer(0, vbGrouper); r.setVertexBuffer(1, ibGroupers); r.setIndexBuffer(ibGrouperMesh, 'uint32'); r.drawIndexed(GROUPER.ib.length, Wd.groupers.length / 16);
+  // kelp and plants: 9-row blades up close, 5 rows mid-range, a decimated set far away
+  r.setPipeline(pLeaf); r.setVertexBuffer(0, ibBig); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 18, 0, 24);
+  r.setPipeline(pLeaf5); drawCells(r, Wd.big.start, Wd.big.lo, Wd.big.hi, 5, false, 10, 24, 58);
+  r.setPipeline(pLeafF); r.setVertexBuffer(0, ibBigF); drawCells(r, Wd.bigF.start, Wd.bigF.lo, Wd.bigF.hi, 5, false, 6, 58, 150);
+  r.setPipeline(pLeafS); r.setVertexBuffer(0, ibSmall); drawCells(r, Wd.small.start, Wd.small.lo, Wd.small.hi, 1.5, false, 6, 0, 70);
+  // the island's grass and shrubs
+  r.setPipeline(pLeaf); r.setVertexBuffer(0, ibIsle); drawCells(r, Wd.isle.start, Wd.isle.lo, Wd.isle.hi, 2, false, 18, 0, 30);
+  r.setPipeline(pLeaf5); drawCells(r, Wd.isle.start, Wd.isle.lo, Wd.isle.hi, 2, false, 10, 30, 160);
   const ix = IX - cx, iz = IZ - cz;
   if (ix * ix + iz * iz < 210 * 210 && ix * fx + iz * fz + (-15 - cy) * fy > -78) drawIsland(r, false);
-  r.setPipeline(pSurf); r.draw(4);
   r.setPipeline(pBack); r.draw(4);
-  if (cy < 0) {
+  r.setPipeline(pSurf); r.draw(4);
+  // bubbles, kelp sparkles and drifting specks only under the water
+  if (!air) {
     r.setPipeline(pBub); r.setVertexBuffer(0, ibBubbles); r.draw(4, nBub);
     r.setPipeline(pGl); r.setVertexBuffer(0, ibGl); r.draw(4, nGl);
     r.setPipeline(pSnow); r.setVertexBuffer(0, ibSnowB); r.draw(4, nSnow);
   }
   r.end();
   // light shafts
-  if (above < 1) {
+  if (!air) {
     r = e.beginRenderPass(passRays); r.setPipeline(pRays); r.setBindGroup(0, bgRays); r.draw(3); r.end();
     r = e.beginRenderPass(passBlur); r.setPipeline(pRB); r.setBindGroup(0, bgBlur); r.draw(3); r.end();
   }
@@ -573,12 +666,31 @@ function render() {
 // each axis for the gradient
 const CE = new Float64Array([0, 0, 0, .375, 0, 0, -.375, 0, 0, 0, .375, 0, 0, -.375, 0, 0, 0, .375, 0, 0, -.375]), CS = new Float64Array(7);
 const cv = (x, y, z) => { const b = CI[(x >> 2) + CN * ((y >> 2) + NY / 4 * (z >> 2))]; return b > 1 ? CG[b * 64 - 128 + (x & 3) + 4 * (y & 3) + 16 * (z & 3)] : b * 254 - 127; };
-function sd(j) {
-  const x = (F[CX] + CE[j * 3] - OX) / VS - CO, y = (F[CY] + CE[j * 3 + 1] - OY) / VS, z = (F[CZ] + CE[j * 3 + 2] - OZ) / VS - CO;
-  if (y < 4 || y >= NY - 5 || x < 0 || z < 0 || x >= CN * 4 - 1 || z >= CN * 4 - 1) { CS[j] = -1; return; }
-  const ix = x | 0, iy = y | 0, iz = z | 0, u = x - ix, v = y - iy, a = cv(ix, iy, iz), b = cv(ix, iy + 1, iz), c = cv(ix, iy, iz + 1), d = cv(ix, iy + 1, iz + 1);
-  const p = a + (cv(ix + 1, iy, iz) - a) * u, q = b + (cv(ix + 1, iy + 1, iz) - b) * u, r = c + (cv(ix + 1, iy, iz + 1) - c) * u, s = d + (cv(ix + 1, iy + 1, iz + 1) - d) * u;
-  const e = p + (q - p) * v; CS[j] = (e + (r + (s - r) * v - e) * (z - iz)) / 127;
+const lv = (x, y, z) => LC[x + LNX * (y + LNY * z)];
+// distance to the rock at a point: from the island grid inside its box, else from the world grid's bricks
+function sdAt(px, py, pz) {
+  let x = (px - OX) / VS - LX0, y = (py - OY) / VS, z = (pz - OZ) / VS - LZ0, f = lv;
+  if (!(x >= 0 && x < LNX - 1 && y >= 0 && y < LNY - 1 && z >= 0 && z < LNZ - 1)) {
+    x += LX0 - CO; z += LZ0 - CO; f = cv;
+    if (y >= NY - 5) return -1; // above the world grid's bricks: open air
+  }
+  const ix = x | 0, iy = y | 0, iz = z | 0, u = x - ix, v = y - iy, a = f(ix, iy, iz), b = f(ix, iy + 1, iz), c = f(ix, iy, iz + 1), d = f(ix, iy + 1, iz + 1);
+  const p = a + (f(ix + 1, iy, iz) - a) * u, q = b + (f(ix + 1, iy + 1, iz) - b) * u, r = c + (f(ix + 1, iy, iz + 1) - c) * u, s = d + (f(ix + 1, iy + 1, iz + 1) - d) * u;
+  const e = p + (q - p) * v; return (e + (r + (s - r) * v - e) * (z - iz)) / 127;
+}
+function sd(j) { CS[j] = sdAt(F[CX] + CE[j * 3], F[CY] + CE[j * 3 + 1], F[CZ] + CE[j * 3 + 2]); }
+// height of the ground below (x, top, z) within `depth`: -1e9 if none, 1e9 if (x, top, z) is already in the rock
+function ground(x, z, top, depth) {
+  let prev = sdAt(x, top, z);
+  if (prev > 0) return 1e9;
+  let hit = -1e9;
+  for (let y = top - 0.25; y >= top - depth; y -= 0.25) {
+    const s = sdAt(x, y, z);
+    if (s > 0) { hit = y + 0.25 * s / (s - prev); break; }
+    prev = s;
+  }
+  const h = islandHeight(x, z);
+  return h <= top && h >= top - depth ? max(hit, h) : hit;
 }
 // Moves the camera by F[MX..MZ] in steps shorter than its radius CR (so it can't pass through thin rock), pushing it
 // back out after each step and dropping velocity into the rock, so it slides along.
@@ -596,23 +708,62 @@ function collide() {
       F[CX] -= gx * s; F[CY] -= gy * s; F[CZ] -= gz * s;
       if (vn > 0) { F[VX] -= gx * vn; F[VY] -= gy * vn; F[VZ] -= gz * vn; }
     }
-    const h = islandHeight(F[CX], F[CZ]);
-    const floorY = h + F[STANCE];
-    if (F[CY] <= floorY + 1e-6) { F[CY] = floorY; F[VY] = max(0, F[VY]); }
+    if (!walk) {
+      const h = islandHeight(F[CX], F[CZ]);
+      if (h > -60 && F[CY] <= h + CR + 1e-6) { F[CY] = h + CR; F[VY] = max(0, F[VY]); }
+    }
   }
 }
 
-let onLand = false, jump = false, space = 0;
-function visit(i) {
-  fishing.cancel();
-  F[VX] = F[VY] = F[VZ] = mdx = mdy = lkx = lky = l2x = l2y = 0;
-  onLand = jump = false; F[STANCE] = CR;
-  if (i < 6) lookAt(...POSES[i]);
-  else {
-    const x = IX - 7, z = IZ - 8;
-    lookAt(x, islandHeight(x, z) + EYE, z, IX - 27, 4.5, IZ + 15);
-    onLand = true; F[STANCE] = EYE;
+// Swimming: as before, but the head can't rise more than a little above the water (it floats there, bobbing), and
+// touching ground that is shallow enough near the surface starts walking
+const FLOAT = 0.38;
+let walk = 0, grounded = 0, kj = 0, jq = 0; // jq: a jump key went down since the last step
+function swimStep(dt, yaw, pitch) {
+  jq = 0;
+  const sp = ks || tN > 1 ? 26 : 7, k = 1 - exp(-dt * 4.5), mf = tId >= 0 ? 0.7 : kf - kb, mr = kr - kl, mu = ku + kj - kd, cp = cos(pitch), sy = sin(yaw), cw = cos(yaw);
+  let ty = (sin(pitch) * mf + (mu > 1 ? 1 : mu)) * sp;
+  const yf = FLOAT + 0.07 * sin(F[TIME] * 1.3), cy = F[CY];
+  // buoyancy: idle near the surface rises to the float line; swimming up stops there
+  if (cy > yf - 1.5 && (mu === 0 && mf === 0 ? true : ty > (yf - cy) * 3)) ty = (yf - cy) * 3;
+  const vx = F[VX] + ((sy * cp * mf + cw * mr) * sp - F[VX]) * k, vz = F[VZ] + ((-cw * cp * mf + sy * mr) * sp - F[VZ]) * k;
+  let vy = F[VY] + (ty - F[VY]) * k;
+  if (cy > yf + 0.05) vy = min(vy, F[VY] - 20 * dt); // out of the water: falls back
+  let x = F[CX] + vx * dt, y = cy + vy * dt, z = F[CZ] + vz * dt;
+  const rad = sqrt(x * x + z * z); if (rad > 150) { x *= 150 / rad; z *= 150 / rad; }
+  y = y < -52 ? -52 : y > 60 ? 60 : y;
+  F[VX] = vx; F[VY] = vy; F[VZ] = vz; F[MX] = x - F[CX]; F[MY] = y - cy; F[MZ] = z - F[CZ];
+  collide();
+  // ground near the feet, at most 1.3 m under water, with the head near the surface: climb out
+  if (F[CY] > -0.9) {
+    const g = ground(F[CX], F[CZ], F[CY] - EYE + 0.55, 0.9);
+    if (g > -1.3 && g < 1e8) { walk = 1; grounded = 1; F[VY] = 0; F[RISE] = 2.5; F[GY] = g; }
   }
+}
+// Walking: horizontal from yaw only, gravity, jump (Space / E), steps up to 0.6 m, slopes up to about 52°
+const y0 = (cy, vy, dt) => cy + vy * dt - EYE;
+function walkStep(dt, yaw) {
+  const sp = ks || tN > 1 ? 7.5 : 3.6, k = 1 - exp(-dt * (grounded ? 10 : 1.5)), mf = tId >= 0 ? 0.7 : kf - kb, mr = kr - kl, sy = sin(yaw), cw = cos(yaw);
+  const vx = F[VX] + ((sy * mf + cw * mr) * sp - F[VX]) * k, vz = F[VZ] + ((-cw * mf + sy * mr) * sp - F[VZ]) * k;
+  let vy = F[VY] - 20 * dt;
+  if (grounded && (ku || kj || jq)) { vy = 6; grounded = 0; }
+  jq = 0;
+  const cx = F[CX], cy = F[CY], cz = F[CZ], g0 = grounded ? F[GY] : -1e9, top = (grounded ? max(y0(cy, vy, dt), g0) : cy + vy * dt - EYE) + 0.6;
+  let x = cx + vx * dt, z = cz + vz * dt, y = cy + vy * dt;
+  const rad = sqrt(x * x + z * z); if (rad > 150) { x *= 150 / rad; z *= 150 / rad; }
+  let g = ground(x, z, top, grounded ? 1.2 : 0.6 - min(vy * dt, 0));
+  const h = hypot(x - cx, z - cz);
+  // a wall, or a slope too steep to walk up: stay where you are
+  if (g > 1e8 || (grounded && g > g0 + 0.02 && g - g0 > h * 1.3 + 0.01)) { x = cx; z = cz; g = ground(x, z, top, 1.2); }
+  F[RISE] += (14 - F[RISE]) * min(dt * 1.5, 1);
+  if (g > -1e8 && g < 1e8 && vy <= 0 && y - EYE <= g + (grounded ? 0.5 : 0.02)) { // stays on the ground walking downhill
+    const t = g + EYE; y = cy < t ? t + (cy - t) * exp(-dt * F[RISE]) : t; vy = 0; grounded = 1; F[GY] = g;
+  } else grounded = 0;
+  F[VX] = x === cx && z === cz ? 0 : vx; F[VZ] = x === cx && z === cz ? 0 : vz; F[VY] = vy;
+  F[MX] = x - cx; F[MY] = y - cy; F[MZ] = z - cz;
+  collide();
+  // into deep water, or fallen in: swim
+  if ((grounded && g < -1.3) || (!grounded && F[CY] < 0.2)) walk = grounded = 0;
 }
 function frame(now) {
   requestAnimationFrame(frame);
@@ -649,29 +800,10 @@ function frame(now) {
     const ax = lkx * kq, ay = lky * kq; lkx -= ax; lky -= ay; l2x += ax; l2y += ay;
     const dyw = l2x * kq, dpt = l2y * kq; l2x -= dyw; l2y -= dpt;
     const yaw = F[YAW] + dyw; let pitch = F[PIT] - dpt; pitch = pitch < -1.55 ? -1.55 : pitch > 1.55 ? 1.55 : pitch;
-    const h = islandHeight(F[CX], F[CZ]);
-    const grounded = onLand && h > -1.25 && F[CY] <= h + F[STANCE] + .05 && F[VY] <= 0;
-    onLand = F[CY] > 0 && (h > -1.25 || (onLand && F[CY] > .72));
-    F[STANCE] = onLand ? min(EYE, max(CR, F[STANCE]) + 3.6 * dt) : CR;
-    const sp = onLand ? (ks || tN > 1 ? 7.5 : 4.7) : (ks || tN > 1 ? 26 : 7);
-    const k = 1 - exp(-dt * (onLand ? 11 : 4.5)), mf = tId >= 0 ? 0.7 : kf - kb, mr = kr - kl;
-    const cp = onLand ? 1 : cos(pitch), sy = sin(yaw), cw = cos(yaw);
-    const vx = F[VX] + ((sy * cp * mf + cw * mr) * sp - F[VX]) * k;
-    const vz = F[VZ] + ((-cw * cp * mf + sy * mr) * sp - F[VZ]) * k;
-    const swimY = (sin(pitch) * mf + max(ku, space) - kd) * sp;
-    const vy = onLand ? (jump && grounded ? 5.4 : F[VY] - 16 * dt) : F[VY] + (swimY - F[VY]) * k;
-    jump = false;
-    let x = F[CX] + vx * dt, y = F[CY] + vy * dt, z = F[CZ] + vz * dt;
-    const rad = sqrt(x * x + z * z); if (rad > 150) { x *= 150 / rad; z *= 150 / rad; }
-    y = clamp(y, -52, onLand ? 34 : .72);
-    if (onLand && grounded && vy <= 0) {
-      const next = islandHeight(x, z);
-      if (next > -1.25 && y - next - F[STANCE] < .32) y = next + F[STANCE];
-    }
-    F[YAW] = yaw; F[PIT] = pitch; F[VX] = vx; F[VY] = vy; F[VZ] = vz; F[MX] = x - F[CX]; F[MY] = y - F[CY]; F[MZ] = z - F[CZ];
-    collide();
+    F[YAW] = yaw; F[PIT] = pitch;
+    if (walk) walkStep(dt, yaw); else swimStep(dt, yaw, pitch);
     fishingSnapshot.x = F[CX]; fishingSnapshot.y = F[CY]; fishingSnapshot.z = F[CZ]; fishingSnapshot.yaw = F[YAW];
-    fishingSnapshot.onLand = onLand; fishingSnapshot.grounded = grounded; fishingSnapshot.active = !menu;
+    fishingSnapshot.onLand = walk; fishingSnapshot.grounded = grounded; fishingSnapshot.active = !menu;
     fishing.tick(dt, fishingSnapshot);
   }
   render();
@@ -687,21 +819,27 @@ function frame(now) {
 const key = (e, v) => {
   switch (e.code) {
     case 'KeyW': kf = v; break; case 'KeyS': kb = v; break; case 'KeyA': kl = v; break; case 'KeyD': kr = v; break;
-    case 'Space': space = v; if (v && !e.repeat) jump = true; break;
-    case 'KeyE': ku = v; break; case 'KeyQ': kd = v; break; case 'ShiftLeft': case 'ShiftRight': ks = v; break;
+    case 'KeyE': ku = v; if (v) jq = 1; break; case 'KeyQ': kd = v; break; case 'ShiftLeft': case 'ShiftRight': ks = v; break; case 'Space': kj = v; if (v) jq = 1; break;
     default: if (v && !e.repeat) {
       if (e.code === 'KeyH') { hud = !hud; hTot = 0; hPer = 1e9; info.textContent = ''; }
       else if (e.code === 'KeyM') mute();
       else if (e.code === 'KeyR') fishing.action();
       else if (e.code === 'Escape') ui(true);
-      else if (e.code >= 'Digit1' && e.code <= 'Digit7') visit(e.code.charCodeAt(5) - 49);
+      else if (e.code >= 'Digit1' && e.code <= 'Digit6') { fishing.cancel(); lookAt(...POSES[e.code.charCodeAt(5) - 49]); walk = grounded = 0; }
+      else if (e.code === 'Digit7') { fishing.cancel(); lookAt(...ISLE_POSE); walk = grounded = 1; F[VX] = F[VY] = F[VZ] = 0; F[GY] = F[CY] - EYE; F[RISE] = 14; }
+      else if (e.code === 'Digit8') {
+        fishing.cancel();
+        const x = IX - 7, z = IZ - 8, h = islandHeight(x, z);
+        lookAt(x, h + EYE, z, IX - 27, 4.5, IZ + 15); walk = grounded = 1;
+        F[VX] = F[VY] = F[VZ] = 0; F[GY] = h; F[RISE] = 14;
+      }
     }
   }
 };
 // behind the menu only the stats and mute keys work
 addEventListener('keydown', (e) => { if (menu && e.code !== 'KeyH' && e.code !== 'KeyM') return; sound(); key(e, 1); });
 addEventListener('keyup', (e) => key(e, 0));
-const release = () => { kf = kb = kl = kr = ku = kd = ks = space = 0; jump = false; tId = -1; tN = 0; fishing.cancel(); };
+const release = () => { kf = kb = kl = kr = ku = kd = ks = kj = 0; tId = -1; tN = 0; fishing.cancel(); };
 const capture = () => { sound(); const p = canvas.requestPointerLock({ unadjustedMovement: true }); if (p && p.catch) p.catch(() => canvas.requestPointerLock()).catch(() => 0); };
 canvas.addEventListener('click', () => { sound(); if (document.pointerLockElement === canvas) fishing.action(); else capture(); });
 fishAction.addEventListener('pointerdown', (e) => { e.stopPropagation(); e.preventDefault(); });
@@ -744,7 +882,7 @@ $('q').querySelectorAll('button').forEach((b, i) => { if (i === 2 - LV) b.classN
 document.addEventListener('pointerlockchange', () => ui(!document.pointerLockElement));
 
 // draw the first frame and wait for the GPU to finish it (pipelines get compiled on first use) before the reveal
-visit(0);
+lookAt(...POSES[0]); walk = grounded = 0;
 await say('Letting the light in…', 1, 400);
 render(); await Q.onSubmittedWorkDone();
 setTimeout(keep, 15e3, 'abyssalLoad', ''); // the load counts as survived after 15 s of frames
