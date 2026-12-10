@@ -54,10 +54,19 @@ const qFromY = (nx, ny, nz) => {
 const NX = 512, NY = 80, NZ = 512, VS = 0.75, OX = -192, OY = -56, OZ = -192;
 const CELLS = 16, CELLW = 24; // culling grid over XZ
 const NCHUNK = 7; // 3 small + 3 large rock chunk meshes + pebbles
+const NSOL = 27; // mesh ids that can be placed as single solids (26: standing stone)
+// the volcanic island: centre (x, z) and the unit direction its beach faces (the sun's azimuth, towards the world centre)
+const ISLC = [-80, 80], ISLS = [0.7474, -0.6644];
+// Its own density grid, aligned with the world grid (same voxels, global index offset LX0 / LZ0, same bottom) but
+// reaching up to y = +34. Only the voxels the island changes differ from the world grid; see surfaceNets' `own`.
+const LX0 = 61, LZ0 = 275, LNX = 176, LNY = 120, LNZ = 176;
 
 // ---------------------------------------------------------------- naive surface nets
 // D: scalar field (>0 inside), dims nx,ny,nz. Returns grid-space positions + triangle indices.
-function surfaceNets(D, nx, ny, nz) {
+// own (optional) splits the quads between the world grid and the island grid: each quad belongs to the voxel its edge
+// starts at, and own.M (island grid layout, at offset x0,y0,z0 in this grid) marks the voxels the island grid meshes.
+// own.loc: this is the island grid (keep only marked quads), else the world grid (drop them).
+function surfaceNets(D, nx, ny, nz, own) {
   let pos = new Float32Array(1 << 20), nv = 0;
   let idx = new Uint32Array(1 << 21), ni = 0;
   const sl = nx * ny;
@@ -89,6 +98,10 @@ function surfaceNets(D, nx, ny, nz) {
         const ci = x + nx * y;
         cur[ci] = vi;
         if (ni + 18 > idx.length) { const i2 = new Uint32Array(idx.length * 2); i2.set(idx); idx = i2; }
+        if (own) {
+          if (own.loc) { if (!own.M[i0]) continue; }
+          else { const lx = x - own.x0, lz = z - own.z0; if (lx >= 0 && lx < own.nx && y < own.ny && lz >= 0 && lz < own.nz && own.M[lx + own.nx * (y + own.ny * lz)]) continue; }
+        }
         const s0 = d0 > 0;
         let a, b, c, d;
         if ((d1 > 0) !== s0 && y > 0 && z > 0) {
