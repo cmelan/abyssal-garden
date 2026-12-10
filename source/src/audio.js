@@ -3,6 +3,8 @@
 // ============================================================================
 // A fixed Web Audio graph, built on the first click / key / touch and driven by a 10 Hz timer, not the frame loop.
 // Layers: rumble, surface wash, water rush (follows camera speed), drone, bubbles, chimes and distant whale calls.
+// Above the water they fade to a trace and the air layer comes up: wind in gusts, surf (louder near the island) and
+// now and then a gull. Crossing the surface splashes.
 let AC, OUT, muted = false;
 const VOL = 0.78; // master level: about -18.5 LUFS, peaks near -5.5 dBFS
 function mkSound(ac) {
@@ -19,19 +21,27 @@ function mkSound(ac) {
   const ir = noise(5, (d, n) => { for (let i = 0, b = 0; i < n; i++) { const t = i / sr; b += (rnd() * 2 - 1 - b) * (0.04 + 0.5 * exp(-t * 2)); d[i] = b * (1 - exp(-t * 30)) * exp(-t * 1.5) * (1 - i / n); } });
 
   const lim = N(DynamicsCompressorNode, { threshold: -6, knee: 6, ratio: 20, attack: 0.003, release: 0.3 }, ac.destination);
-  const out = OUT = G(0, lim), wet = N(ConvolverNode, { buffer: ir }, out);
+  const out = OUT = G(0, lim), uw = G(1, out), air = G(0, out), wet = N(ConvolverNode, { buffer: ir }, uw);
   const src = (playbackRate, ...to) => N(AudioBufferSourceNode, { buffer: nb, loop: true, playbackRate }, ...to);
   // rumble
-  const rum = G(0.34, out); src(1, BQ('lowpass', 150, 0.7, rum)); lfo(0.07, 0.11, rum.gain); lfo(0.113, 0.08, rum.gain);
+  const rum = G(0.34, uw); src(1, BQ('lowpass', 150, 0.7, rum)); lfo(0.07, 0.11, rum.gain); lfo(0.113, 0.08, rum.gain);
   // surface wash + water rush: the same noise played at another speed, so the loops never line up
-  const wash = G(0.25, out), wave = G(1, wash), rush = G(0, out), rushF = BQ('bandpass', 300, 0.9, rush);
+  const wash = G(0.25, uw), wave = G(1, wash), rush = G(0, uw), rushF = BQ('bandpass', 300, 0.9, rush);
   src(0.63, BQ('bandpass', 420, 0.5, wave), rushF); lfo(0.09, 0.3, wave.gain); lfo(0.151, 0.25, wave.gain);
   // drone: stacked fifths on D, each note a pair of slightly detuned sines that slowly beat
-  const pad = G(1, out, G(1.5, wet));
+  const pad = G(1, uw, G(1.5, wet));
   [73.42, 110, 164.81, 246.94, 369.99].forEach((f, i) => { const g = G(0.022 - i * 0.003, pad); N(OscillatorNode, { frequency: f }, g); N(OscillatorNode, { frequency: f + rr(0.03, 0.11) }, g); });
   // pooled voices: oscillator -> envelope -> pan -> dry + reverb
-  const pool = (n, send, type) => Array.from({ length: n }, () => { const p = N(StereoPannerNode, {}, out, G(send, wet)), g = G(0, p); return { p, g, o: N(OscillatorNode, { type }, g) }; });
+  const pool = (n, send, type, to = uw) => Array.from({ length: n }, () => { const p = N(StereoPannerNode, {}, to, G(send, wet)), g = G(0, p); return { p, g, o: N(OscillatorNode, { type }, g) }; });
   const bub = pool(4, 0.12), chime = pool(3, 1.2), whale = pool(2, 2, 'triangle');
+  // air: wind (two bands, gusting), surf (low roar with swells), gulls (squawks through a band-pass)
+  const wind = G(0.3, air), whis = G(0.025, air);
+  src(0.37, BQ('highpass', 250, 0.5, BQ('bandpass', 800, 0.4, wind)), BQ('bandpass', 1900, 7, whis));
+  lfo(0.13, 0.12, wind.gain); lfo(0.047, 0.1, wind.gain); lfo(0.09, 0.015, whis.gain);
+  const surf = G(0, air), swell = G(0.4, surf);
+  src(0.81, BQ('lowpass', 700, 0.6, swell), BQ('bandpass', 2400, 0.4, G(0.25, swell)));
+  const gull = pool(2, 0, 'sawtooth', BQ('bandpass', 1500, 1.5, G(0.5, air)));
+  const splash = G(0, out); src(1.7, BQ('bandpass', 1100, 0.6, splash));
   // one note: pitch glides f0 -> f1 over dur, level rises to vol in att then dies away
   const play = (vs, t, f0, f1, dur, vol, att) => {
     const v = vs.shift(), f = v.o.frequency, g = v.g.gain; vs.push(v);
@@ -40,13 +50,25 @@ function mkSound(ac) {
     g.setValueAtTime(0, t); g.linearRampToValueAtTime(vol, t + att); g.setTargetAtTime(0, t + att, (dur - att) / 5);
   };
   const NOTES = [0, 2, 5, 7, 9, 12, 14, 17, 19]; // D major pentatonic, in semitones above A4
-  let lt = ac.currentTime, tB = lt + 1.5, tC = lt + 5, tW = lt + 12, lx = F[CX], ly = F[CY], lz = F[CZ];
+  let lt = ac.currentTime, tB = lt + 1.5, tC = lt + 5, tW = lt + 12, tS = lt, tG = lt + 4, lx = F[CX], ly = F[CY], lz = F[CZ];
   out.gain.setTargetAtTime(VOL, lt, 1);
   return () => {
     const now = ac.currentTime, t = now + 0.05, dt = now - lt;
     if (dt <= 0) return;
     let v = hypot(F[CX] - lx, F[CY] - ly, F[CZ] - lz) / dt; if (v > 60) v = 0; // ignore jumps to a viewpoint
+    const up = F[CY] > 0, was = ly > 0;
+    if (up !== was) { splash.gain.setValueAtTime(0.5, t); splash.gain.setTargetAtTime(0, t, 0.18); }
     lt = now; lx = F[CX]; ly = F[CY]; lz = F[CZ];
+    uw.gain.setTargetAtTime(up ? 0.1 : 1, t, 0.15); air.gain.setTargetAtTime(up ? 1 : 0, t, 0.15);
+    // surf: louder the nearer the island's shore (about 40 m from its centre)
+    const near = clamp(1.3 - (hypot(lx - ISLC[0], lz - ISLC[1]) - 30) / 70, 0.25, 1);
+    surf.gain.setTargetAtTime(0.5 * near, t, 1);
+    if (t > tS) { const d = rr(5, 9); swell.gain.setTargetAtTime(rr(0.7, 1.1), t, 0.9); swell.gain.setTargetAtTime(0.25, t + d * 0.4, 1.6); tS = t + d; }
+    if (up && t > tG) { // a gull: 2-4 falling squawks
+      let tt = t;
+      for (let n = 2 + rnd() * 3 | 0; n--;) { const f = rr(1100, 1600); play(gull, tt, f, f * 0.62, 0.3, 0.05, 0.02); tt += rr(0.25, 0.45); }
+      tG = tt + rr(6, 18);
+    }
     rush.gain.setTargetAtTime(0.5 * pow(min(v / 26, 1), 1.2), t, 0.3); rushF.frequency.setTargetAtTime(220 + v * 14, t, 0.3);
     const s = clamp(1 + ly / 30, 0, 1); wash.gain.setTargetAtTime(0.25 + 0.55 * s * s, t, 0.5);
     if (t > tB) { // a burst of 1-6 bubbles: short rising blips, smaller bubbles higher and shorter

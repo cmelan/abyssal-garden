@@ -3,8 +3,12 @@
 // ============================================================================
 //   F    fly the camera along the scripted path (FLY in main.js), one minute through the whole world
 //   B    the same flight as a benchmark: the resolution stays fixed, every frame is timed, the result is shown at the end
-//   F, B or 1-6 during a flight stop it
+//   F, B or 1-7 during a flight stop it
+//   window.abyssal: pose(x, y, z, tx, ty, tz) puts the camera there (swimming), stand(x, z, tx, ty, tz) on the island,
+//   state() reads position, walking, grounded
 {
+  window.abyssal = { pose: (...a) => { lookAt(...a); walk = grounded = 0; F[VX] = F[VY] = F[VZ] = 0; }, state: () => [F[CX], F[CY], F[CZ], walk, grounded],
+    stand: (x, z, tx, ty, tz) => { lookAt(x, islTop(x, z) + EYE, z, tx, ty, tz); walk = grounded = 1; F[VX] = F[VY] = F[VZ] = 0; F[GY] = F[CY] - EYE; } };
   const LOGN = 1 << 16, logFrame = new Float32Array(LOGN), logGpu = new Float32Array(LOGN);
   let flying = false, bench = false, last = 0, nFrame = 0, nGpu = 0;
   const stop = () => { flying = bench = false; dynT = 0; };
@@ -34,6 +38,6 @@
         // a benchmark hides the stats line and holds the resolution: dynT at -Infinity keeps frame() from tuning it
         if (bench) { hud = false; info.textContent = ''; dynT = -Infinity; }
       }
-    } else if (/Digit[1-6]/.test(e.code)) stop();
+    } else if (/Digit[1-7]/.test(e.code)) stop();
   });
 }
