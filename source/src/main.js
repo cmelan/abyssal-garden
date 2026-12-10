@@ -306,7 +306,7 @@ const atoll = (() => {
     instance: buf(new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 10 + i, 0, 1, 0]), BU.VERTEX),
   }));
   Q.writeTexture({ texture: tShelf }, a.bathy, { bytesPerRow: IN * 4 }, [IN, IN]);
-  return { parts, leaves: buf(a.leafData, BU.VERTEX), n: a.leafData.byteLength / 36 };
+  return { parts, leaves: buf(a.leafData, BU.VERTEX), palms: a.palmCount, grass: a.leafData.byteLength / 36 - a.palmCount };
 })();
 function drawIsland(r, shadow) {
   r.setPipeline(shadow ? pSolidSh : pSolid);
@@ -314,7 +314,8 @@ function drawIsland(r, shadow) {
     const m = atoll.parts[i];
     r.setVertexBuffer(0, m.vb); r.setVertexBuffer(1, m.instance); r.setIndexBuffer(m.ib, 'uint32'); r.drawIndexed(m.n);
   }
-  r.setPipeline(shadow ? pLeafSh : pLeaf); r.setVertexBuffer(0, atoll.leaves); r.draw(shadow ? 6 : 18, atoll.n);
+  r.setPipeline(shadow ? pLeafSh : pLeaf); r.setVertexBuffer(0, atoll.leaves); r.draw(shadow ? 6 : 18, atoll.palms);
+  if (!shadow) { r.setPipeline(pLeafF); r.draw(6, atoll.grass, 0, atoll.palms); }
 }
 
 // ---------------------------------------------------------------- one-time bakes: detail texture, shadow map
@@ -476,9 +477,11 @@ function render() {
   // scene
   r = e.beginRenderPass(passScene);
   r.setBindGroup(0, bg0);
-  r.setPipeline(pTerrain); r.setVertexBuffer(0, vbTerrain); r.setVertexBuffer(1, ibSolids); r.setIndexBuffer(ibTerrain, 'uint32');
-  drawCells(r, T.start, T.lo, T.hi, 1.5, 1, 0, 0, 240);
-  if (cy < .25) {
+  // From air the opaque surface represents the submerged reef. Keep its original
+  // geometry (including the surface pillar), collision and shadow bake underwater.
+  if (cy < 0) {
+    r.setPipeline(pTerrain); r.setVertexBuffer(0, vbTerrain); r.setVertexBuffer(1, ibSolids); r.setIndexBuffer(ibTerrain, 'uint32');
+    drawCells(r, T.start, T.lo, T.hi, 1.5, 1, 0, 0, 240);
     r.setPipeline(pSolid); r.setVertexBuffer(0, vbMesh); r.setIndexBuffer(ibMesh, 'uint32');
     for (let i = 0; i < 12; i++) { const g = Wd.solids.ranges[i]; if (g[1]) r.drawIndexed(meshes[i].ib.length, g[1], meshes[i].i0, meshes[i].v0, g[0]); }
     for (let i = 0; i < NCHUNK; i++) {

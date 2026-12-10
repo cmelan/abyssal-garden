@@ -205,11 +205,8 @@ fn daylight(d: vec3f, sun: vec3f) -> vec3f {
   let y = max(d.y, 0.);
   let mu = max(dot(d, sun), 0.);
   let blue = mix(vec3f(.70, 1.19, 1.52), vec3f(.10, .46, 1.22), pow(y, .34));
-  let q = d.xz / (max(y, .015) + .16);
-  let wisps = sin(q.x * 4.2 + q.y * 2.3 + sin(q.y * 7.)) * .48
-    + sin(q.x * 9.3 - q.y * 7.5 + 2. * sin(q.x * 3.)) * .32 + sin(q.y * 21. + q.x * 2.) * .20;
-  let cloud = ss(.53, .92, wisps) * ss(.015, .14, y) * ss(.9, .4, y);
-  return mix(blue, vec3f(1.69, 1.88, 1.91), cloud * .65) + vec3f(1., .87, .65) * (.38 * pow(mu, 12.) + 4. * pow(mu, 320.) + 25. * ss(.99948, .99975, mu));
+  let haze = vec3f(.88, 1.28, 1.46) * exp(-y * 25.) * .18;
+  return blue + haze + vec3f(1., .87, .65) * (.38 * pow(mu, 12.) + 4. * pow(mu, 320.) + 25. * ss(.99948, .99975, mu));
 }
 fn airFog(c: vec3f, d: f32, rd: vec3f) -> vec3f {
   let haze = vec3f(.70, 1.19, 1.52) * (1. - .22 * max(rd.y, 0.));
@@ -324,9 +321,15 @@ fn tri(p: vec3f, n: vec3f, s: f32) -> TP {
     let b = textureSample(tD, sR, p.xz * .27).ab;
     let grain = textureSample(tD, sR, p.xz * 4.1).b;
     let sand = mix(vec3f(.65, .48, .28), vec3f(.98, .88, .68), .32 + .55 * b.y);
-    let green = mix(vec3f(.068, .18, .024), vec3f(.24, .39, .058), ss(.24, .78, a.x * .7 + b.x * .3));
+    let field = textureSample(tShelf, sC, (p.xz - vec2f(${IX - IS}., ${IZ - IS}.)) / ${IS * 2}.).g;
+    let mottled = ss(.29, .71, a.x * .62 + b.x * .38);
+    let green = mix(vec3f(.042, .105, .019), vec3f(.22, .37, .073), mottled) * (.72 + .46 * field);
     let wet = ss(-.65, .75, p.y + (b.x - .5) * .28);
-    var alb = mix(sand * (.58 + .42 * wet), green, ss(1., 5.8, p.y + 2.5 * (a.x - .5)) * ss(.36, .70, n0.y));
+    let seam = .5 + .5 * sin(p.y * 5.2 + p.x * .30 - p.z * .16 + a.x * 8.);
+    let face = ss(.83, .60, n0.y + (b.x - .5) * .17) * ss(3., 8., p.y);
+    let stone = mix(vec3f(.24, .20, .134), vec3f(.56, .50, .37), mottled) * (.67 + .32 * ss(.18, .61, seam));
+    let soil = mix(sand * (.58 + .42 * wet), sand * vec3f(.67, .62, .43), ss(.04, .58, field));
+    var alb = mix(mix(soil, green, ss(.14, .77, field + (b.x - .5) * .28)), stone, face);
     var n = normalize(n0 + vec3f(b.x - .5, 0., a.y - .5) * .15);
     if (mat == 11) {
       let bands = ss(.58, .98, sin(p.y * 32. + a.x * 4.));
@@ -450,6 +453,18 @@ fn pal(h: f32) -> vec3f {
   let len = i.a.w; let hA = i.b.w;
   let cy = cos(i.b.x); let sy = sin(i.b.x); let ct = cos(i.b.y); let st = sin(i.b.y);
   let d = vec3f(st * cy, ct, st * sy); let pe = vec3f(ct * cy, -st, ct * sy); let sd = vec3f(-sy, 0., cy);
+  if (ty == 9) {
+    let h = f32(vi >> 1u) * .5;
+    let distance = length(i.a.xyz - g.cam.xyz);
+    let extent = 1. - ss(24., 50., distance);
+    let stem = vec3f(cy, 0., sy) * (st * h + h * h * (.33 + .11 * sin(t * 1.7 + i.a.x * .62 + i.a.z * .38)));
+    let p = i.a.xyz + (vec3f(0., ct * h, 0.) + stem) * (len * extent) + sd * (u * i.b.z * (1. - h) * .5 * extent);
+    o.cp = g.vp * vec4f(p, 1.); o.wp = p;
+    o.n = normalize(pe + vec3f(0., .28, 0.)); o.uv = vec2f(u, h);
+    o.col = mix(vec3f(.075, .17, .022), vec3f(.29, .38, .065), s1);
+    o.pr = vec4f(0., .65, 0., 0.); o.sd = vec2f(s1, s2); o.spc = vec3f(0.);
+    return o;
+  }
   // per type: x sparkle prob, y translucency, z iridescence, w emissive
   var col = vec3f(0.); var pr = vec4f(0.); var spc = vec3f(0.); var shp = vec2f(.75, .7); var wav = 1.; var fls = 1.;
   let hsel = hs(s1 * 13.7 + s2 * 71.3);
@@ -462,7 +477,6 @@ fn pal(h: f32) -> vec3f {
     case 5 { col = mix(vec3f(.85, .05, .40), vec3f(.60, .10, .80), step(.7, s1)); col = mix(col, vec3f(.95, .25, .55), step(.75, s2)); pr = vec4f(.22, .8, 0., .30); spc = vec3f(1., .35, .8); shp = vec2f(.6, .6); fls = 2.; }
     case 6 { col = mix(vec3f(.80, .16, .16), vec3f(.92, .36, .42), s1); pr = vec4f(.06, 1., 0., .10); spc = vec3f(1., .5, .5); shp = vec2f(.4, .3); wav = 2.; }
     case 8 { col = mix(vec3f(.10, .24, .026), vec3f(.37, .54, .072), s1); pr = vec4f(0., .65, 0., 0.); shp = vec2f(.68, .58); wav = .15; fls = .045; }
-    case 9 { col = mix(vec3f(.16, .26, .035), vec3f(.46, .53, .13), s1); pr = vec4f(0., .46, 0., 0.); shp = vec2f(.53, .43); wav = .46; fls = .55; }
     default { col = mix(vec3f(.05, .40, .36), vec3f(.10, .52, .58), s1); pr = vec4f(.1, .9, .2, .04); spc = vec3f(.3, 1., .9); shp = vec2f(.6, .5); }
   }
   pr.x = step(hs(s1 * 91.7 + s2 * 37.1 + i.b.x), pr.x);

@@ -7,7 +7,12 @@ function islandShape(x, z) {
   const u = x - IX, v = z - IZ;
   const a = atan2(v, u), edge = 1 + .10 * sin(a * 3 + .8) + .065 * cos(a * 5 - .4);
   const r = hypot(u / 33, v / 37) / edge;
-  const hill = 17.3 * sstep(.81, .07, hypot((u - 5) / 29, (v + 8) / 30));
+  const a0 = u - 5, b0 = v + 8;
+  const ridge = hypot((a0 + .34 * b0) / 31, (b0 - .23 * a0) / 25);
+  const shoulder = hypot((u - 2) / 22, (v - 11) / 24);
+  const rough = fbm(x * .21, 34, z * .21, 3);
+  const hill = 15.6 * sstep(.98, .11, ridge) + 6.1 * sstep(.91, .12, shoulder)
+    + sstep(.98, .53, r) * (4.5 * (fbm(x * .082, 47, z * .082, 3) - .43) + 1.8 * (rough - .45));
   const bay = 2.9 * sstep(21, 2, hypot(u + 25, v - 9));
   return .9 - 5.6 * (r - .78) + hill - bay - 7.2 * sstep(.93, 1.29, r)
     - 52 * sstep(1.18, 1.55, r) + .72 * (fbm(x * .18, 53, z * .18, 3) - .5);
@@ -31,9 +36,15 @@ function makeIsland() {
       const k = i + j * (IN + 1); m.quad(k - IN - 2, k - 1, k, k - IN - 1);
     }
   }
+  const cover = (x, y, z) => {
+    const drift = fbm(x * .108, 8, z * .108, 3), speck = fbm(x * .56, 18, z * .56, 2);
+    return sstep(.95, 5.8, y + (drift - .48) * 8.1 + (speck - .5) * 2.7) * mix(.42, 1, sstep(.31, .68, drift));
+  };
   for (let j = 0; j < IN; j++) for (let i = 0; i < IN; i++) {
     const x = IX - IS + (i + .5) * IW, z = IZ - IS + (j + .5) * IW;
-    bathy[(i + j * IN) * 4] = round(clamp((islandHeight(x, z) + 24) / 32, 0, 1) * 255);
+    const k = (i + j * IN) * 4, y = islandHeight(x, z);
+    bathy[k] = round(clamp((y + 24) / 32, 0, 1) * 255);
+    bathy[k + 1] = round(cover(x, y, z) * 255);
   }
   const blade = (x, y, z, l, a, t, w, type, b, s1 = rnd(), s2 = rnd()) => leaves.push(x, y, z, l, a, t, w, 0, type, s1, s2, b);
   const seed = _seed;
@@ -58,12 +69,23 @@ function makeIsland() {
       }
     }
   }
-  for (let k = 0; k < 4100 / THIN; k++) {
-    const x = IX + rr(-29, 29), z = IZ + rr(-33, 33), y = islandHeight(x, z);
-    if (y < 2.1 || (y < 5 && rnd() > .15)) continue;
-    const l = rr(.18, .52);
-    for (let j = 0; j < 3; j++) blade(x + rr(-.2, .2), y - .07, z + rr(-.2, .2), l * rr(.65, 1.3), rr(0, TAU), rr(.24, .85), rr(.035, .085), 9, .55);
+  const palmCount = leaves.length / 12;
+  rseed(115);
+  const step = LV > 1 ? .9 : LV ? .7 : .54;
+  for (let dz = -34; dz < 34; dz += step) for (let dx = -30; dx < 30; dx += step) {
+    const x = IX + dx + rr(0, step), z = IZ + dz + rr(0, step), y = islandHeight(x, z);
+    if (y < .75) continue;
+    const sx = islandHeight(x + .38, z) - islandHeight(x - .38, z);
+    const sz = islandHeight(x, z + .38) - islandHeight(x, z - .38);
+    const grass = cover(x, y, z) * sstep(1.18, .56, hypot(sx, sz));
+    if (rnd() > grass * grass * .8) continue;
+    const l = rr(.16, .41), a = rr(0, TAU), shade = rnd();
+    for (let j = 0; j < (LV ? 3 : 4); j++) {
+      const px = x + rr(-.065, .065), pz = z + rr(-.065, .065);
+      blade(px, islandHeight(px, pz) - .025, pz, l * rr(.61, 1.14), a + j * 2.4, rr(.16, .47), rr(.014, .039), 9, .3, shade);
+    }
   }
+  rseed(116);
   const rock = icosphere(LV > 1 ? 1 : 2);
   for (let k = 0; k < 130; k++) {
     const x = IX + rr(-35, 35), z = IZ + rr(-39, 39), y = islandHeight(x, z);
@@ -82,5 +104,5 @@ function makeIsland() {
     b[k * 36 + 32] = leaves[k * 12 + 8];
     for (let j = 1; j < 4; j++) b[k * 36 + 32 + j] = round(leaves[k * 12 + 8 + j] * 255);
   }
-  return { terrain: m.build(), trunks: trunks.build(), stones: stones.build(), leafData, bathy };
+  return { terrain: m.build(), trunks: trunks.build(), stones: stones.build(), leafData, palmCount, bathy };
 }
