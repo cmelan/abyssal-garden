@@ -22,6 +22,7 @@ Nothing to install, and it works offline. It needs a browser with **WebGPU**. If
 - **A sunken wooden ship**, a **giant stone whale tail**, rock arches, canyons and floating boulders
 - **Manta rays**, schools of fish, rising bubbles and drifting particles
 - **A purple grotto** with glowing magenta ground cover, coral and barrel sponges
+- **A tropical island** with a sandy cove, a turquoise shelf and a palm-covered ridge you can walk on
 - **A soundscape** made up as you listen: a deep rumble, distant whale calls, soft chimes and bubbles
 
 | | |
@@ -36,10 +37,11 @@ Nothing to install, and it works offline. It needs a browser with **WebGPU**. If
 | | Keyboard & mouse |
 |---|---|
 | Look around | Move the mouse |
-| Swim | `W` `A` `S` `D` |
+| Swim / walk | `W` `A` `S` `D` |
 | Up / down | `E` / `Q` |
-| Swim faster | Hold `Shift` |
-| Jump to a viewpoint | `1` to `6` (the spots in the screenshots) |
+| Rise while swimming / jump on land | `Space` |
+| Move faster | Hold `Shift` |
+| Jump to a viewpoint | `1` to `6` underwater, `7` on the island |
 | Menu | `Esc` releases the mouse and opens the menu with the list of controls; **Resume** takes you back |
 | Sound on / off | `M` (sound starts when you dive in) |
 | Performance stats | `H` |

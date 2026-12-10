@@ -201,6 +201,20 @@ const TAU = 6.2831853;
 const LOW = ${LV > 1};
 fn sat(x: f32) -> f32 { return clamp(x, 0., 1.); }
 fn ss(a: f32, b: f32, x: f32) -> f32 { let t = clamp((x - a) / (b - a), 0., 1.); return t * t * (3. - 2. * t); }
+fn daylight(d: vec3f, sun: vec3f) -> vec3f {
+  let y = max(d.y, 0.);
+  let mu = max(dot(d, sun), 0.);
+  let blue = mix(vec3f(.70, 1.19, 1.52), vec3f(.10, .46, 1.22), pow(y, .34));
+  let q = d.xz / (max(y, .015) + .16);
+  let wisps = sin(q.x * 4.2 + q.y * 2.3 + sin(q.y * 7.)) * .48
+    + sin(q.x * 9.3 - q.y * 7.5 + 2. * sin(q.x * 3.)) * .32 + sin(q.y * 21. + q.x * 2.) * .20;
+  let cloud = ss(.53, .92, wisps) * ss(.015, .14, y) * ss(.9, .4, y);
+  return mix(blue, vec3f(1.69, 1.88, 1.91), cloud * .65) + vec3f(1., .87, .65) * (.38 * pow(mu, 12.) + 4. * pow(mu, 320.) + 25. * ss(.99948, .99975, mu));
+}
+fn airFog(c: vec3f, d: f32, rd: vec3f) -> vec3f {
+  let haze = vec3f(.70, 1.19, 1.52) * (1. - .22 * max(rd.y, 0.));
+  return mix(haze, c, exp(-d * .0021));
+}
 fn ign(p: vec2f) -> f32 { return fract(52.9829189 * fract(dot(p, vec2f(.06711056, .00583715)))); }
 fn hs(x: f32) -> f32 { return fract(sin(x * 127.1) * 43758.5453); }
 fn kd(z: f32) -> vec3f { return mix(KD, KDZ, z); }
@@ -227,6 +241,7 @@ const S_B = S_G + /*wgsl*/`
 @group(0) @binding(6) var tD: texture_2d<f32>;
 @group(0) @binding(7) var tV: texture_3d<f32>;
 @group(0) @binding(8) var tM: texture_2d<f32>;
+@group(0) @binding(9) var tShelf: texture_2d<f32>;
 fn shUV(p: vec3f) -> vec3f { let s = g.sm * vec4f(p, 1.); return vec3f(s.x * .5 + .5, .5 - s.y * .5, s.z - .0007); }
 fn shadow1(p: vec3f) -> f32 { let s = shUV(p); return textureSampleCompareLevel(tSh, sS, s.xy, s.z); }
 fn shadow4(p: vec3f) -> f32 {
@@ -265,13 +280,16 @@ fn side(p: vec3f, n: vec3f, open: f32, z: f32) -> vec3f { return mix(WCOL, PCOL,
 // skylight at most 150 m along the ray: past that, terrain and the background behind it (vsB) get the same haze
 fn fog(c: vec3f, wp: vec3f, z: f32) -> vec3f {
   let v = wp - g.cam.xyz; let d = length(v); let rd = v / d;
+  if (wp.y > 0. && g.cam.y >= 0.) { return airFog(c, d, rd); }
   return c * exp(-sg(z) * d) * ss(230., 185., d) + fogIn(g.cam.xyz, rd, d, z, g.sun.xyz) * (.58 + .42 * vol(g.cam.xyz + rd * min(d, 150.)).g);
 }
 fn qrot(q: vec4f, v: vec3f) -> vec3f { return v + 2. * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
 `;
 
 // ---------------------------------------------------------------- solid meshes (terrain, rocks, set pieces, sponges, coral)
-const W_SOLID = S_B + /*wgsl*/`
+// Each solid draw uses a single island material family, so its texture derivatives
+// are coherent even though WGSL cannot infer uniformity from a flat instance attribute.
+const W_SOLID = 'diagnostic(off, derivative_uniformity);' + S_B + /*wgsl*/`
 struct VI { @location(0) p: vec3f, @location(1) n: vec4f, @location(2) a: vec4f, @location(3) b: vec4f, @location(4) c: vec4f };
 struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n: vec3f, @location(2) op: vec3f, @location(3) on: vec3f,
   @location(4) @interpolate(flat) m: vec4f, @location(5) @interpolate(flat) q: vec4f, @location(6) ao: f32 };
@@ -300,6 +318,32 @@ fn tri(p: vec3f, n: vec3f, s: f32) -> TP {
   let mat = i32(i.m.x + .5); let sd = i.m.y; let fl_ = select(-1., 1., ff);
   let on = normalize(i.on) * fl_; let n0 = normalize(i.n) * fl_;
   let dist = length(i.wp - g.cam.xyz);
+  if (mat >= 10) {
+    let p = i.wp; let L = g.sun.xyz;
+    let a = textureSample(tD, sR, p.xz * .042).ab;
+    let b = textureSample(tD, sR, p.xz * .27).ab;
+    let grain = textureSample(tD, sR, p.xz * 4.1).b;
+    let sand = mix(vec3f(.65, .48, .28), vec3f(.98, .88, .68), .32 + .55 * b.y);
+    let green = mix(vec3f(.068, .18, .024), vec3f(.24, .39, .058), ss(.24, .78, a.x * .7 + b.x * .3));
+    let wet = ss(-.65, .75, p.y + (b.x - .5) * .28);
+    var alb = mix(sand * (.58 + .42 * wet), green, ss(1., 5.8, p.y + 2.5 * (a.x - .5)) * ss(.36, .70, n0.y));
+    var n = normalize(n0 + vec3f(b.x - .5, 0., a.y - .5) * .15);
+    if (mat == 11) {
+      let bands = ss(.58, .98, sin(p.y * 32. + a.x * 4.));
+      alb = mix(vec3f(.25, .15, .09), vec3f(.57, .44, .29), .78 * (1. - .57 * bands)); n = n0;
+    } else if (mat == 12) {
+      let rock = tri(i.op, on, .8);
+      alb = mix(vec3f(.32, .27, .19), vec3f(.77, .71, .57), rock.h) * (.76 + .4 * rock.c);
+      n = normalize(n0 + rock.n * .7);
+    }
+    alb *= .83 + .28 * grain;
+    let sh = shadow4(p + n0 * .26);
+    let ndl = sat(dot(n, L));
+    let air = alb * (vec3f(.36, .44, .55) * (.62 + .38 * sat(n.y)) + SUNC * (.88 * ndl * sh));
+    let z = zone(p);
+    let sea = alb * (amb(p, n, 1., z) + sunE(p.y, z) * sh * ndl * (.42 + .64 * caus2(p, dist)));
+    return fin(fog(mix(sea, air, ss(-1.25, .18, p.y)), p, z));
+  }
   let ts = select(1., i.m.z, mat >= 2);
   let A = tri(i.op, on, .1 * ts); let B = tri(i.op, on, .43 * ts); let C = tri(i.op, on, 1.9 * ts); let F = tri(i.op, on, 6.7 * ts); let fk = ss(10., 1.5, dist) * f32(mat <= 1);
   let Wd = textureSample(tD, sR, vec2f(i.op.x * .06, (i.op.y + i.op.z) * .7));
@@ -417,6 +461,8 @@ fn pal(h: f32) -> vec3f {
     case 4 { col = mix(vec3f(.30, .15, .02), vec3f(.42, .25, .04), s1); pr = vec4f(.2, 1., .1, 0.); spc = vec3f(1., .85, .5); shp = vec2f(.5, .4); wav = 1.8; }
     case 5 { col = mix(vec3f(.85, .05, .40), vec3f(.60, .10, .80), step(.7, s1)); col = mix(col, vec3f(.95, .25, .55), step(.75, s2)); pr = vec4f(.22, .8, 0., .30); spc = vec3f(1., .35, .8); shp = vec2f(.6, .6); fls = 2.; }
     case 6 { col = mix(vec3f(.80, .16, .16), vec3f(.92, .36, .42), s1); pr = vec4f(.06, 1., 0., .10); spc = vec3f(1., .5, .5); shp = vec2f(.4, .3); wav = 2.; }
+    case 8 { col = mix(vec3f(.10, .24, .026), vec3f(.37, .54, .072), s1); pr = vec4f(0., .65, 0., 0.); shp = vec2f(.68, .58); wav = .15; fls = .045; }
+    case 9 { col = mix(vec3f(.16, .26, .035), vec3f(.46, .53, .13), s1); pr = vec4f(0., .46, 0., 0.); shp = vec2f(.53, .43); wav = .46; fls = .55; }
     default { col = mix(vec3f(.05, .40, .36), vec3f(.10, .52, .58), s1); pr = vec4f(.1, .9, .2, .04); spc = vec3f(.3, 1., .9); shp = vec2f(.6, .5); }
   }
   pr.x = step(hs(s1 * 91.7 + s2 * 37.1 + i.b.x), pr.x);
@@ -438,7 +484,7 @@ fn pal(h: f32) -> vec3f {
   let ruf = sin(v * 10. + s2 * 30. + t * .6) * i.b.z * .36 * u * shape2(v) * nearK;
   var p = c + S * (u * farK * select(i.b.z * .5 * shape, select(max(i.b.z * .5, .09) * shape, 0., ty == 1), shp_));
   p += N2 * ruf;
-  let sw = sway(i.a.xz, hA + (p.y - i.a.y), t);
+  let sw = sway(i.a.xz, hA + (p.y - i.a.y), t) * select(1., .16, ty >= 8);
   p.x += sw.x; p.z += sw.y;
   o.cp = g.vp * vec4f(p, 1.); o.wp = p; o.n = normalize(N2 + S * u * .55 - T0 * cos(v * 10. + s2 * 30. + t * .6) * u * .7 * nearK); o.uv = vec2f(u, v);
   o.col = col; o.pr = pr; o.sd = vec2f(s1, s2); o.spc = spc;
@@ -472,6 +518,14 @@ struct GO { @builtin(position) cp: vec4f, @location(0) uv: vec2f, @location(1) @
   let V = normalize(g.cam.xyz - i.wp); let L = g.sun.xyz;
   let z = zone(i.wp);
   let lt = textureSample(tD, sR, vec2f(i.uv.x * .13 + i.sd.x * 3.7, i.uv.y * .8 + i.sd.y * 5.3));
+  if (i.wp.y > 0. && g.cam.y >= 0.) {
+    let ndl = dot(n, L);
+    let sh = shadow1(i.wp + L * .25);
+    let rib = 1. - .26 * ss(.02, .17, abs(i.uv.x));
+    let al = i.col * rib * (.56 + .46 * i.uv.y) * (.83 + .34 * lt.b);
+    let c = al * (vec3f(.40, .51, .64) + SUNC * sh * (sat(ndl) + .48 * i.pr.y * sat(-ndl)));
+    return fin(airFog(c, dist, -V));
+  }
   let vv = vol(i.wp + vec3f(0., .8, 0.));
   let E = sunE(i.wp.y, z) * shadow1(i.wp + L * .3);
   let ndl = dot(n, L);
@@ -578,7 +632,7 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f, @location(1) n
 }
 `;
 
-// ---------------------------------------------------------------- water surface seen from below
+// ---------------------------------------------------------------- water surface and sky
 const W_SURF = S_B + /*wgsl*/`
 struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f };
 @vertex fn vs(@builtin(vertex_index) i: u32) -> VO {
@@ -592,6 +646,30 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f };
   let v = i.wp - g.cam.xyz; let d = length(v); let V = v / d;
   let fl = ss(260., 60., d);
   let s = (textureSample(tW, sR, i.wp.xz / 13.).ba + textureSample(tW, sR, i.wp.zx / 4.7 + .2).ba * .7 + textureSample(tW, sR, i.wp.xz / 37. + .6).ba * .8) * fl;
+  if (g.cam.y >= 0.) {
+    let p = i.wp;
+    let swell = textureSample(tW, sR, p.xz / 27. + .43).ba;
+    let n = normalize(vec3f(s.x * .61 + swell.x * .16, 1., s.y * .61 + swell.y * .16));
+    let ci = sat(dot(-V, n));
+    let f = .021 + .979 * pow(1. - ci, 5.);
+    let r = reflect(V, n);
+    let refr = refract(V, n, .752);
+    let uv = (p.xz - vec2f(${IX - IS}., ${IZ - IS}.)) / ${IS * 2}.;
+    let h = textureSample(tShelf, sC, uv).r * 32. - 24.;
+    let dep = textureSample(tShelf, sC, uv + refr.xz * clamp(-h, 0., 7.) / (-refr.y * ${IS * 2}.)).r * 32. - 24.;
+    let shore = exp(min(dep, 0.) * .46);
+    let shallow = exp(min(dep, 0.) * .104);
+    let rip = textureSample(tW, sR, p.xz / 4.2 + .27).r;
+    let sh = shadow1(p + vec3f(0., .1, 0.));
+    let sea = mix(vec3f(.032, .27, .48), vec3f(.024, .94, .91), shallow);
+    let sand = vec3f(.44, 1.13, .94) * (.88 + .32 * rip);
+    let bottom = mix(sea, sand, shore * .87) * (.76 + .24 * sh);
+    let line = h + (swell.x + .3 * sin(g.cam.w * 1.35)) * .70;
+    let foam = ss(-1.13, -.22, line) * ss(.17, -.28, line) * ss(.32, .77, rip + swell.y * .8) * fl;
+    let glitter = pow(sat(dot(r, g.sun.xyz)), 165.) * 2.4 * sh;
+    let c = mix(mix(bottom, daylight(r, g.sun.xyz), f), vec3f(1.6, 1.87, 1.84), foam * .82) + glitter;
+    return fin(airFog(mix(vec3f(.30, .78, 1.03), c, .75 + .25 * ss(0., .22, g.cam.y)), d, V));
+  }
   let n = normalize(vec3f(-s.x * .8, -1., -s.y * .8));
   let ci = sat(dot(V, -n));
   let k = 1. - 1.769 * (1. - ci * ci);
@@ -603,7 +681,7 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f };
   let z = zone(i.wp);
   let R = reflect(V, n);
   let refl = fogIn(i.wp, R, 300., z, g.sun.xyz) * 1.15;
-  let c = mix(refl, sky, win);
+  let c = mix(mix(refl, sky, win), vec3f(.30, .78, 1.03), ss(-.17, 0., g.cam.y) * .25);
   return fin(fog(c, i.wp, z));
 }
 // behind everything: where no terrain is drawn (it stops at ~240 m) the water looks as it does at that distance
@@ -615,7 +693,9 @@ struct VO { @builtin(position) cp: vec4f, @location(0) wp: vec3f };
   return o;
 }
 @fragment fn fsB(i: VO) -> @location(0) vec4f {
-  let p = g.cam.xyz + normalize(i.wp - g.cam.xyz) * 240.;
+  let rd = normalize(i.wp - g.cam.xyz);
+  if (g.cam.y >= 0.) { return fin(daylight(rd, g.sun.xyz)); }
+  let p = g.cam.xyz + rd * 240.;
   return fin(fog(vec3f(0.), p, zone(p)));
 }
 `;
@@ -756,14 +836,16 @@ fn sat3(x: vec3f) -> vec3f { return clamp(x, vec3f(0.), vec3f(1.)); }
   let h = fc.xy * .5 - .5; let b = floor(h); let f = h - b; let bi = vec2i(b);
   let mx = vec2i(textureDimensions(tR)) - 1;
   var acc = vec3f(0.); var ws = 0.;
-  for (var k = 0; k < 4; k++) {
-    let o = vec2i(k & 1, k >> 1);
-    let r = textureLoad(tR, clamp(bi + o, vec2i(0), mx), 0);
-    let bw = mix(1. - f.x, f.x, f32(o.x)) * mix(1. - f.y, f.y, f32(o.y));
-    let w = (bw + .02) / (.02 + abs(r.a - zf) / zf);
-    acc += r.rgb * w; ws += w;
+  if (g.mis.y > 0.) {
+    for (var k = 0; k < 4; k++) {
+      let o = vec2i(k & 1, k >> 1);
+      let r = textureLoad(tR, clamp(bi + o, vec2i(0), mx), 0);
+      let bw = mix(1. - f.x, f.x, f32(o.x)) * mix(1. - f.y, f.y, f32(o.y));
+      let w = (bw + .02) / (.02 + abs(r.a - zf) / zf);
+      acc += r.rgb * w; ws += w;
+    }
   }
-  var c = textureLoad(tS, px, 0).rgb + acc / ws;
+  var c = textureLoad(tS, px, 0).rgb + acc / max(ws, 1e-6);
   let bl = textureSampleLevel(tB, sC, uv, 0.).rgb;
   c = mix(c, bl, .06) + bl * .03;
   c *= g.mis.x;
